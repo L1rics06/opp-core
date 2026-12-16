@@ -1,0 +1,89 @@
+# opp-core 架构与约定
+
+## 0. 原则
+
+- opp-core 是 OPP 后端的核心库：纯 Rust，不依赖 Tauri 或任何 UI 工具包。
+- 两种使用方式：Rust 宿主直接调用库（OPP 桌面壳、GPUI 等）；任何语言的客户端通过 HTTP 接口和 WebSocket 事件（Flutter、Electron、浏览器、纯后端部署）。
+- 全部是手写的普通代码：没有过程宏，没有代码生成，没有命令登记表。
+
+## 1. 分层
+
+```text
+domain/           跨 feature 的稳定模型
+features/<x>/     models / adapters / service —— 业务逻辑
+infrastructure/   网络、存储、平台、日志、任务池
+core.rs           Core：服务容器
+events.rs runtime.rs hooks.rs error.rs
+server/           （cargo feature `server`）HTTP 接口与 WebSocket 事件
+```
+
+依赖方向：`server → features → domain + infrastructure`。只有 `server/` 依赖 axum；`features/` 与 `infrastructure/` 里不得出现 axum 或 Tauri 类型。
+
+## 2. feature 与服务函数
+
+- 业务逻辑写在 feature 的服务函数里：普通函数或服务类型的方法，参数是普通 Rust 类型或 `models.rs` 里的模型，返回 `CommandResult<T>`。
+- 需要其他服务时，参数写 `&Core`（或具体服务的引用）。不要用全局状态在 feature 之间传递服务。
+- 薄封装放在调用方：Tauri 命令在宿主仓库（OPP），HTTP 处理函数在 `server/`。两者都只做"解析输入 → 调用服务函数 → 输出结果"，不写业务逻辑。
+- 供宿主与 `server/` 使用的类型和函数用 `pub`；模块内部实现保持私有。
+
+## 3. Core
+
+```rust
+pub struct Core {
+    pub data_dir: std::path::PathBuf,
+    pub store: std::sync::Arc<infrastructure::storage::StateStore>,
+    // 各 feature 的服务字段随模块迁入逐步加入
+}
+
+impl Core {
+    pub fn new(data_dir: &std::path::Path) -> CommandResult<Self>;
+}
+```
+
+`Core::new` 同步执行，由宿主在启动阶段调用。后续阶段会加入 `start()`（后台任务）与 `shutdown()`（按固定顺序释放资源）。
+
+## 4. 运行设施
+
+- **事件**（`events.rs`）：`emit(event, payload)` / `emit_to(target, event, payload)` 向进程内总线广播，`subscribe()` 订阅。信封 `EventEnvelope { name, target, payload }`，`target` 为 `None` 时序列化省略。载荷在发送处转成 JSON，序列化失败只记一条 warn 日志。宿主把总线事件转发给自己的界面，`server/` 转发到 WebSocket。事件名是对外契约，不要随意改。
+- **运行时**（`runtime.rs`）：宿主在第一次使用之前调用 `install(handle)` 安装自己的 tokio 句柄；未安装时 core 自建私有运行时。feature 里的后台任务用 `runtime::spawn` / `runtime::spawn_blocking`，不要直接用 `tokio::spawn`。
+- **宿主钩子**（`hooks.rs`）：`HostHooks` trait，用于 core 到宿主的少量反向调用（窗口显隐、恢复主窗口、窗口是否可见）。只在无法避免时新增方法。
+- **错误**（`error.rs`）：所有服务函数返回 `CommandResult<T>`。`CommandError` 的 `code` 是稳定的错误码，`message` 是给用户看的中文文案；诊断信息只写日志。
+
+## 5. HTTP 接口约定
+
+- 路由前缀 `/v1`。请求与响应都是 JSON，字段名与 Rust 模型一致（snake_case，不做驼峰转换）。
+- 处理函数用 `axum::extract::State<Arc<Core>>` 取服务容器；请求体用 `ApiJson<T>`（把反序列化失败转成 `INVALID_ARGS`）；查询参数用 `Query`，路径参数用 `Path`。
+- 处理函数返回 `Result<Json<T>, ApiError>`。`ApiError(CommandError)` 的响应是"状态码 + `CommandError` 的 JSON"。
+- 状态码：
+
+| 条件 | 状态码 |
+|---|---|
+| `code` 为 `AUTH_REQUIRED` 或 `CREDENTIALS_REQUIRED` | 401 |
+| `retry_after_seconds` 有值 | 429 |
+| `code` 为 `NETWORK_ERROR` | 502 |
+| `code` 为 `IO_ERROR` 或 `INTERNAL_ERROR` | 500 |
+| 其他 | 400 |
+
+- `GET /healthz`：200，正文 `ok`（不带前缀）。
+- `GET /v1/capabilities`：当前平台能力开关。
+- `GET /v1/events`：WebSocket，只由服务端推送。帧格式 `{"event":<名字>,"target":<可选>,"payload":<载荷>}`，`target` 为 `None` 时省略。Ping 回 Pong；客户端发来的消息一律忽略，连接保持。
+- **鉴权、Origin/Host 校验与数据目录锁在后续阶段加入。在它们加入之前，不得有任何二进制绑定并对外提供这个服务。**
+
+已实现的接口：
+
+| 方法与路径 | 请求体 | 响应 |
+|---|---|---|
+| `GET /v1/settings` | — | `AppSettings` |
+| `POST /v1/settings/onboarding` | `{"version": <u32>}` | `AppSettings` |
+| `POST /v1/settings/onboarding/{page_id}` | `{"version": <u32>}` | `AppSettings` |
+| `GET /v1/capabilities` | — | `Capabilities` |
+
+## 6. 质量门禁
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo test --workspace --all-features
+```
+
+CI 在 `windows-latest` 与 `ubuntu-22.04` 上运行以上三条。

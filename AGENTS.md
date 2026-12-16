@@ -4,43 +4,53 @@ Guidance for AI assistants working in this repository.
 
 ## Project Overview
 
-Headless core of the osu! toolkit OPP: a pure Rust library plus a local JSON-RPC service, with no UI. Extracted from OPP; extraction is in progress (foundations and the op registry are in place, feature modules migrate in later phases). It must never depend on Tauri or any UI toolkit.
+Headless core of the osu! toolkit OPP: a pure Rust library plus an optional local HTTP API, with no UI.
+It is extracted from OPP; extraction is in progress (foundations are in place, feature modules migrate in later phases).
+It must never depend on Tauri or any UI toolkit.
 
 ## Development Commands
-
-The three gates from `docs/op-contract.md` §11; CI runs them on windows-latest and ubuntu-22.04.
 
 ```bash
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
+cargo test -p opp-core   # must also build without the `server` feature
 ```
+
+CI runs the first three on windows-latest and ubuntu-22.04.
 
 ## Repository Layout
 
-- `crates/opp-core` — core library: `core.rs`, `events.rs`, `runtime.rs`, `hooks.rs`, `ops.rs`, `rpc/` (`registry.rs`, feature-gated `server.rs`), `infrastructure/` (logging); `domain/`, `features/`, `tools/` arrive in later phases.
-- `crates/opp-core-macros` — proc macros `#[op]` and `register_ops!`.
-- `docs/op-contract.md` — interface contract; public signatures are normative.
+`crates/opp-core/src/`:
+
+- `domain/` — models shared across features.
+- `features/<x>/` — business logic: `models`, `adapters`, `service`.
+- `infrastructure/` — network, storage, platform, logging, task pools.
+- `core.rs` — `Core`, the service container.
+- `events.rs`, `runtime.rs`, `hooks.rs`, `error.rs` — host-independent runtime facilities.
+- `server/` (cargo feature `server`) — HTTP routes and the WebSocket event stream.
+
+`docs/architecture.md` is the authoritative description of layers and conventions.
 
 ## Architecture Rules
 
-Dependency direction: `rpc/ops → features → domain + infrastructure`. Feature modules follow `models / ports / adapters / service / ops`. Create a port (trait) only when there are multiple implementations or a real external difference. Keep simple features simple; split by responsibility, not by line count.
+- Business logic lives only in feature service functions: plain functions or methods taking normal Rust types and returning `CommandResult<T>`; take `&Core` when other services are needed.
+- Thin wrappers belong to the callers. Tauri commands live in the OPP repository; HTTP handlers live in `server/`. Both only parse input, call a service function and return the result.
+- Only `server/` may depend on axum. `features/` and `infrastructure/` contain no axum or Tauri types.
+- Everything is hand-written plain code: no proc macros, no code generation, no command registries.
+- Keep internals private; make public only what hosts and `server/` use.
+- Create a port (trait) only when there are multiple implementations or a real external difference. Keep simple features simple; split by responsibility, not by line count.
 
-## Op Contract
+## Runtime Facilities
 
-See `docs/op-contract.md`. An op's function name and its argument names are the wire contract shared with the desktop frontend — never rename them as part of a refactor. Ops return `CommandResult<T>`; argument keys are derived with `heck` lower camel case by `#[opp_core::op]`. Synchronous ops run on the blocking pool and must never assume they run on a caller thread. The dispatcher adds no per-call logging — keep the existing operation spans inside ops. Every op must be listed in its module's `register_ops!` (a generated test fails otherwise).
+- Events: emit through `opp_core::emit` / `emit_to`; event names are part of the contract. Do not add new process-global channels for UI events.
+- Runtime: background tasks use `runtime::spawn` / `runtime::spawn_blocking`, never `tokio::spawn` directly. Hosts call `runtime::install` before first use.
+- Host hooks: add a hook only for an unavoidable core-to-shell inversion (windows, tray, main-thread work).
+- Logging: use `infrastructure::logging` (`LogSpan`, `finish_span`, `log_*!`); JSONL under the data dir. Never log credentials.
 
-## Events
+## HTTP API
 
-Emit through `opp_core::emit` / `emit_to`; event names are part of the contract. Do not add new process-global channels for UI events.
-
-## Host Hooks
-
-Add a hook only for an unavoidable core-to-shell inversion (windows, tray, main-thread work).
-
-## Logging
-
-Use `infrastructure::logging` (`LogSpan`, `finish_span`, `log_*!`); JSONL under the data dir. Never log credentials.
+Follow `docs/architecture.md` section 5: prefix `/v1`, JSON with snake_case field names, errors as "status code + `CommandError` JSON". Every route has a test in its module.
 
 ## Security
 

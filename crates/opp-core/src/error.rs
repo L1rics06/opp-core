@@ -116,16 +116,10 @@ impl CommandError {
         Self::new("NETWORK_ERROR", message)
     }
 
-    /// op 的参数无法按声明反序列化；`detail` 只描述字段，不回显参数值。
+    /// 请求参数无法按声明反序列化；`detail` 只描述字段，不回显参数值。
     #[track_caller]
     pub fn invalid_args(op: &str, detail: impl std::fmt::Display) -> Self {
         Self::new("INVALID_ARGS", format!("参数错误（{op}）：{detail}"))
-    }
-
-    /// 调用了未登记的 op。
-    #[track_caller]
-    pub fn unknown_command(name: &str) -> Self {
-        Self::new("UNKNOWN_COMMAND", format!("未知命令：{name}"))
     }
 }
 

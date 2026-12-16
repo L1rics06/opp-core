@@ -5,14 +5,13 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Headless osu! toolkit core: local library, collections, downloads, similarity and live integrations behind a JSON op registry"
+description = "Headless osu! toolkit core: local library, collections, downloads, similarity and live integrations as a Rust library with an optional HTTP API"
 
 [features]
 default = []
 server = ["dep:axum", "dep:futures-util"]
 
 [dependencies]
-opp-core-macros = { path = "../opp-core-macros" }
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -21,8 +20,18 @@ uuid.workspace = true
 chrono.workspace = true
 axum = { workspace = true, optional = true }
 futures-util = { workspace = true, optional = true }
+reqwest.workspace = true
+url.workspace = true
+rayon.workspace = true
+rusqlite.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+winreg.workspace = true
+windows-sys.workspace = true
 
 [dev-dependencies]
+axum.workspace = true
+futures-util.workspace = true
 tokio-tungstenite = "0.26"
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"

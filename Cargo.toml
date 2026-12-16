@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/opp-core", "crates/opp-core-macros"]
+members = ["crates/opp-core"]
 
 [workspace.package]
 version = "0.1.0"
@@ -18,7 +18,9 @@ uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", features = ["serde"] }
 axum = { version = "0.8", features = ["ws"] }
 futures-util = "0.3"
-proc-macro2 = "1"
-quote = "1"
-syn = { version = "2", features = ["full"] }
-heck = "0.5"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+url = "2"
+rayon = "1"
+rusqlite = { version = "=0.39.0", features = ["bundled", "fallible_uint"] }
+winreg = "0.55"
+windows-sys = { version = "0.59", features = ["Win32_Storage_FileSystem", "Win32_System_WindowsProgramming"] }
