@@ -1,0 +1,24 @@
+[workspace]
+resolver = "3"
+members = ["crates/opp-core", "crates/opp-core-macros"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+authors = ["L1rics06"]
+repository = "https://github.com/L1rics06/opp-core"
+
+[workspace.dependencies]
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", features = ["serde"] }
+axum = { version = "0.8", features = ["ws"] }
+futures-util = "0.3"
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "2", features = ["full"] }
+heck = "0.5"

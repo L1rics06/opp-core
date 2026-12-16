@@ -1,0 +1,7 @@
+/target/
+/.claude/
+/.agents/
+/.codex/
+*.local
+.env
+.env.*

@@ -1,0 +1,29 @@
+[package]
+name = "opp-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Headless osu! toolkit core: local library, collections, downloads, similarity and live integrations behind a JSON op registry"
+
+[features]
+default = []
+server = ["dep:axum", "dep:futures-util"]
+
+[dependencies]
+opp-core-macros = { path = "../opp-core-macros" }
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+axum = { workspace = true, optional = true }
+futures-util = { workspace = true, optional = true }
+
+[dev-dependencies]
+tokio-tungstenite = "0.26"
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
+tempfile = "3"
