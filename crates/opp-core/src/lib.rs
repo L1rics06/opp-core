@@ -1,5 +1,7 @@
 //! opp-core：osu! 工具集 OPP 的无界面核心。
 
+extern crate self as opp_core;
+
 pub mod error;
 pub mod events;
 pub mod hooks;

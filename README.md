@@ -4,7 +4,7 @@ osu! 工具集 [OPP](https://github.com/osuplusplus/OPP) 的无界面核心：�
 
 ## 当前状态
 
-正在从 OPP 抽取：目前只有基础设施（日志）与命令注册表骨架，功能模块分批迁入；公开签名以 `docs/op-contract.md` 为准。
+正在从 OPP 抽取：目前包含基础设施（错误契约、日志、事件总线、全局执行器、宿主钩子）、op 注册表与 `#[opp_core::op]` 宏，以及可选的本地 JSON-RPC 服务骨架（`server` feature，尚无鉴权，暂不可对外使用）；功能模块分批迁入。公开签名以 `docs/op-contract.md` 为准。
 
 ## 开发命令
 

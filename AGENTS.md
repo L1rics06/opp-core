@@ -4,7 +4,7 @@ Guidance for AI assistants working in this repository.
 
 ## Project Overview
 
-Headless core of the osu! toolkit OPP: a pure Rust library plus a local JSON-RPC service, with no UI. Extracted from OPP; extraction is in progress (most bodies are still `todo!()`). It must never depend on Tauri or any UI toolkit.
+Headless core of the osu! toolkit OPP: a pure Rust library plus a local JSON-RPC service, with no UI. Extracted from OPP; extraction is in progress (foundations and the op registry are in place, feature modules migrate in later phases). It must never depend on Tauri or any UI toolkit.
 
 ## Development Commands
 

@@ -18,5 +18,13 @@ pub async fn dispatch(
 
 /// 构建进程内注册表；各 feature 的 op 登记在后续阶段加入。
 fn build() -> crate::rpc::OpRegistry<crate::Core> {
-    crate::rpc::OpRegistry::new()
+    #[cfg(test)]
+    let registry = {
+        let mut registry = crate::rpc::OpRegistry::new();
+        crate::op_macro_tests::register_ops(&mut registry);
+        registry
+    };
+    #[cfg(not(test))]
+    let registry = crate::rpc::OpRegistry::new();
+    registry
 }

@@ -98,6 +98,8 @@ pub fn get() -> &'static std::sync::Arc<dyn HostHooks>; // 未安装时返回空
 
 Phase 0 只需要以上三个方法。后续阶段会加 `on_settings_changed` 与实时预览表面相关方法，届时再扩展。
 
+实现注记："已安装的钩子"与"默认空实现"各用一个 `OnceLock` 保存。不要让 `get()` 往安装用的那个 `OnceLock` 里放默认值，否则之后 `install` 会被抢先占位而失效。
+
 ## 5. `core.rs`：`Core` 占位
 
 ```rust
@@ -149,6 +151,7 @@ impl<C: Send + Sync + 'static> OpRegistry<C> {
 
 /// 把 op 的返回值编码为 JSON；编码失败得到 `SERIALIZATION_ERROR`。
 pub fn encode_result<T: serde::Serialize>(result: crate::error::CommandResult<T>) -> OpResult;
+// 编码用 `serde_json::to_value`：与 Tauri 一致，非有限浮点数会静默变成 `null`，只有序列化器报错才算失败。
 /// 非 `Result` 返回值的便捷编码。
 pub fn encode_value<T: serde::Serialize>(value: T) -> OpResult;
 /// 同步 op 的工作线程异常结束时转成 `OP_TASK_FAILED`，文案 `命令执行异常结束（{op}）`。
@@ -167,6 +170,8 @@ impl Args {
 
 `rpc/mod.rs` 重导出以上全部类型与函数。
 
+注册表内部用**按名字升序的 `Vec`** 保存条目（`(&'static OpMeta, 处理器)`）：这样 `new()` 可以是 `const fn`，`metas()` 天然有序，查找用二分；`insert` 时发现重名就 panic。
+
 ## 7. `ops`：进程内注册表
 
 ```rust
@@ -183,6 +188,8 @@ pub async fn dispatch(core: std::sync::Arc<crate::Core>, name: &str, args: serde
 ## 8. `#[opp_core::op]` 与 `register_ops!`
 
 两者都在 `crates/opp-core-macros` 里，由 `opp-core` 以 `pub use opp_core_macros::{op, register_ops};` 重导出。
+
+展开代码里对库内类型一律写全路径 `::opp_core::…`。为了让这个路径在 opp-core 库自身内部也能解析，`crates/opp-core/src/lib.rs` 里有一行 `extern crate self as opp_core;`（不要删除）。宏不得通过读环境变量等方式判断"当前在哪个 crate"。
 
 ### 8.1 `#[opp_core::op]`
 
@@ -258,7 +265,7 @@ match __outcome.await {
 }
 ```
 
-每个参数先生成为局部绑定（`let <参数名>: <类型> = __args.take("<键>")?;`），再按原顺序传入函数。
+每个参数先生成为局部绑定（`let <参数名>: <类型> = __args.take("<键>")?;`），再按原顺序传入函数。调用处只传参数名（不带 `mut`）；也就是说带 `mut` 的参数必须能正常展开。生成的单测模块里用 `::opp_core::ops::registry()`。
 
 输入不合法时用 `syn::Error::spanned_tokens().to_compile_error()` 报错，不要 panic。
 
@@ -311,7 +318,7 @@ JSON-RPC 约定：
 - 成功：`{"jsonrpc":"2.0","id":<原样>,"result":<op 返回值的 JSON>}`，HTTP 200。
 - 失败：`{"jsonrpc":"2.0","id":<原样>,"error":{"code":<数字>,"message":<文案>,"data":<CommandError 的 JSON>}}`，HTTP 200。`id` 缺失时回 `null`。
 - 错误码：解析失败 `-32700`；无效请求 `-32600`；未知 op `-32601`（data 为 `UNKNOWN_COMMAND`）；参数错误 `-32602`（data 为 `INVALID_ARGS`）；其余 op 错误 `-32000`（data 为该 `CommandError`）。前两种的 `data` 省略。`message` 取 data 的文案，没有 data 时用英文说明。
-- 没有 `id` 的请求是通知：正常执行，但不回响应。
+- 没有 `id` 的请求是通知：正常执行，但不回响应（HTTP 返回 204 空正文）。结构不合法的请求（解析失败、缺 `method` 等）无法判断是不是通知，一律回 `id` 为 `null` 的错误响应。
 
 WebSocket 约定：
 
@@ -323,11 +330,11 @@ WebSocket 约定：
 
 | 模块 | 必须覆盖 |
 |---|---|
-| `events` | 订阅先于发送才能收到；`emit_to` 保留 `target`；载荷无法序列化（`f64::NAN`）时不 panic 且不投递；信封 JSON 形状（`target` 为 `None` 时省略） |
+| `events` | 订阅先于发送才能收到；`emit_to` 保留 `target`；载荷无法序列化（用 `serialize` 直接报错的自定义类型，或非字符串键的 map）时不 panic 且不投递；信封 JSON 形状（`target` 为 `None` 时省略） |
 | `runtime` | `spawn` 与 `spawn_blocking` 能取回结果；`spawn_blocking` 不在调用线程执行 |
 | `runtime`（独立集成测试文件） | 先 `install` 再取 `handle()`，句柄相同；再次 `install` 不生效 |
 | `hooks` | 默认 `any_window_visible()` 为 `true`；安装后回调到达自定义实现；重复安装不生效 |
-| `rpc::registry` | `Args` 对 `Null`、非对象、缺失键、`null`、类型不符的处理；错误文案不含参数值；`dispatch` 对未知名字返回 `UNKNOWN_COMMAND`；`metas()` / `names()` 升序；`encode_value` 编码失败得到 `SERIALIZATION_ERROR` |
+| `rpc::registry` | `Args` 对 `Null`、非对象、缺失键、`null`、类型不符的处理；错误文案不含参数值；`dispatch` 对未知名字返回 `UNKNOWN_COMMAND`；`metas()` / `names()` 升序；`encode_value` 编码失败得到 `SERIALIZATION_ERROR`（用 `serialize` 直接报错的自定义类型） |
 | `#[opp_core::op]` | 小驼峰键（`time_ms` → `timeMs`）；`Option` 参数缺失与 `null` 均为 `None`；必填参数缺失报 `INVALID_ARGS`；多余键被忽略；`Null` 参数可用于无参 op；同步 op 不在调用线程执行；同步 op panic 得到 `OP_TASK_FAILED`；三种返回类型；名字即命令名；`metas()` 的参数信息正确；四个测试 op 都出现在 `registry().names()` 中 |
 | `rpc::server` | HTTP：成功、op 错误、未知 op、参数错误、解析失败、非 JSON 类型的 415；`/healthz`；`/v1/ops` 的形状与顺序。WS：请求响应往返；总线事件以通知帧到达；慢请求不阻塞后续请求且 `id` 对应 |
 
