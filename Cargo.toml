@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/opp-core", "crates/opp-core-cli"]
+members = ["crates/opp-core", "crates/opp-core-cli", "crates/osu-difficulty-runtime"]
 
 [workspace.package]
 version = "0.1.0"
@@ -33,3 +33,13 @@ md-5 = "0.10"
 walkdir = "2"
 tempfile = "3"
 mania-converter = { git = "https://github.com/Siflorite/mania-converter-rust", rev = "5dcfc2205529485c060345b7f04df1c3bf9897ae" }
+realm-db-reader = { git = "https://github.com/Ohdmire/realm-db-reader" }
+chardetng = "0.1"
+encoding_rs = "0.8"
+image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
+notify = "8"
+zip = "4"
+rand_core = { version = "0.6", features = ["getrandom"] }
+rosu-map = "0.2.1"
+rosu-pp = { git = "https://github.com/Apeuriox/rosu-pp.git", branch = "pp-rework-202607" }
+rosu-pp-official = { package = "rosu-pp", version = "4.0.1" }

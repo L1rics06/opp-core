@@ -32,6 +32,16 @@ md-5.workspace = true
 walkdir.workspace = true
 mania-converter.workspace = true
 tempfile.workspace = true
+realm-db-reader.workspace = true
+chardetng.workspace = true
+encoding_rs.workspace = true
+image.workspace = true
+notify.workspace = true
+zip.workspace = true
+rand_core.workspace = true
+rosu-map.workspace = true
+rosu-pp.workspace = true
+rosu-pp-official.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 winreg.workspace = true

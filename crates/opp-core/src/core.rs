@@ -20,17 +20,31 @@ pub struct Core {
     pub oauth: std::sync::Mutex<crate::features::account::OAuthRuntime>,
     /// 令牌刷新互斥锁：并发触发刷新时只放行一个任务真正请求令牌端点。
     pub token_refresh: tokio::sync::Mutex<()>,
+    /// 所有下载/元数据镜像共用的 HTTP 客户端注册表。
+    pub providers: crate::features::online_beatmaps::providers::ProviderRegistry,
+    /// 本地库扫描、索引与查询服务。
+    pub local_analysis: std::sync::Arc<crate::features::local_analysis::LocalAnalysisService>,
+    /// 本地成绩只读目录。
+    pub local_scores: crate::features::local_scores::LocalScoreService,
 }
 
 impl Core {
     /// 装配核心服务；同步执行，由宿主在启动阶段调用。
     pub fn new(data_dir: &std::path::Path) -> crate::error::CommandResult<Self> {
+        let store =
+            std::sync::Arc::new(crate::infrastructure::storage::StateStore::load(data_dir)?);
+        let local_database = std::sync::Arc::new(
+            crate::features::local_database::LocalDatabaseService::new(data_dir),
+        );
+        let local_analysis = std::sync::Arc::new(
+            crate::features::local_analysis::LocalAnalysisService::new(data_dir)?,
+        );
+        local_analysis.attach_database(std::sync::Arc::clone(&local_database))?;
+        local_analysis.set_thumbnail_cache_limit_mb(store.settings_snapshot()?.cache_limit_mb)?;
         Ok(Self {
             data_dir: data_dir.to_path_buf(),
-            store: std::sync::Arc::new(crate::infrastructure::storage::StateStore::load(data_dir)?),
-            local_database: std::sync::Arc::new(
-                crate::features::local_database::LocalDatabaseService::new(data_dir),
-            ),
+            store,
+            local_database,
             translation: std::sync::Arc::new(
                 crate::features::translation::TranslationService::new(),
             ),
@@ -40,6 +54,9 @@ impl Core {
             credentials: crate::features::account::CredentialStore,
             oauth: std::sync::Mutex::new(crate::features::account::OAuthRuntime::default()),
             token_refresh: tokio::sync::Mutex::new(()),
+            providers: crate::features::online_beatmaps::providers::ProviderRegistry::new()?,
+            local_analysis,
+            local_scores: crate::features::local_scores::LocalScoreService::default(),
         })
     }
 }
