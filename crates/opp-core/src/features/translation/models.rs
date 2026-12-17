@@ -16,6 +16,14 @@ pub struct TranslationOutcome {
     pub detected_lang: String,
 }
 
+/// 连通性测试结果（设置页测试按钮）。
+#[derive(Debug, Clone, Serialize)]
+pub struct TranslationTestResult {
+    pub provider: String,
+    pub target: String,
+    pub translated_text: String,
+}
+
 /// 内部语言码 → Google 免费端点语言码（中文需展开为区域变体）。
 pub fn google_language_code(lang: &str) -> &str {
     match lang {

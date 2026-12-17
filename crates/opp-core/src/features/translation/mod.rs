@@ -13,4 +13,6 @@ pub mod models;
 pub mod ports;
 pub mod service;
 
-pub use service::TranslationService;
+pub use service::{
+    TranslationService, set_credential, test_connection, translate_incoming, translate_outgoing,
+};

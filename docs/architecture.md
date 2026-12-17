@@ -51,7 +51,7 @@ impl Core {
 
 ## 5. HTTP 接口约定
 
-- 路由前缀 `/v1`。请求与响应都是 JSON，字段名与 Rust 模型一致（snake_case，不做驼峰转换）。
+- 路由前缀 `/v1`。请求与响应都是 JSON，字段名与 Rust 模型一致（snake_case，不做驼峰转换）。路径中的多词段落同样使用 snake_case（例如 `/v1/local_database`），与 JSON 字段命名保持一致。
 - 处理函数用 `axum::extract::State<Arc<Core>>` 取服务容器；请求体用 `ApiJson<T>`（把反序列化失败转成 `INVALID_ARGS`）；查询参数用 `Query`，路径参数用 `Path`。
 - 处理函数返回 `Result<Json<T>, ApiError>`。`ApiError(CommandError)` 的响应是"状态码 + `CommandError` 的 JSON"。
 - 状态码：
@@ -93,6 +93,26 @@ opp-core capabilities
 | `POST /v1/settings/onboarding` | `{"version": <u32>}` | `AppSettings` |
 | `POST /v1/settings/onboarding/{page_id}` | `{"version": <u32>}` | `AppSettings` |
 | `GET /v1/capabilities` | — | `Capabilities` |
+| `GET /v1/osekai/medals` | — | `Value`（Osekai 原始 JSON） |
+| `GET /v1/osekai/medals/{medal_id}` | — | `Value`（Osekai 原始 JSON） |
+| `GET /v1/osekai/medals/{medal_id}/beatmaps` | — | `Value`（Osekai 原始 JSON） |
+| `GET /v1/playlists?link=<url>` | — | `MusicPlaylist` |
+| `GET /v1/playlists/netease/{playlist_id}` | — | `MusicPlaylist` |
+| `POST /v1/tools/mania/convert` | `{"paths": ["..."]}` | `ManiaConversionResult` |
+| `POST /v1/tools/mania/lanes/inspect` | `{"path": "..."}` | `ManiaLaneChart` |
+| `POST /v1/tools/mania/lanes/reduce` | `{"path": "...", "keep": [0, 1]}` | `String` |
+| `GET /v1/otd` | — | `OtdStatus` |
+| `PUT /v1/otd/executable` | `{"path": "..."}` | `OtdStatus` |
+| `POST /v1/otd/start` | — | `null` |
+| `POST /v1/otd/stop` | — | `null` |
+| `POST /v1/otd/backup` | `{"destination_dir": "..."}` | `String` |
+| `POST /v1/translation/texts` | `{"texts": ["..."], "target_lang": "..."}`（`target_lang` 可选） | `Vec<TranslationOutcome>` |
+| `PUT /v1/translation/credential` | `{"credential": "..."}`（`null` 表示清除） | `null` |
+| `POST /v1/translation/test` | — | `TranslationTestResult` |
+| `GET /v1/local_database` | — | `LocalDatabaseStatus` |
+| `POST /v1/local_database/initialize` | `{"directory": "..."}` | `LocalDatabaseStatus` |
+| `POST /v1/local_database/retry` | — | `LocalDatabaseStatus` |
+| `POST /v1/local_database/locate` | `{"directory": "..."}` | `LocalDatabaseStatus` |
 
 ## 6. 质量门禁
 
