@@ -4,3 +4,4 @@ pub mod archive_guard;
 pub mod mania_converter;
 pub mod mania_lanes;
 pub mod models;
+pub mod pp_calc;

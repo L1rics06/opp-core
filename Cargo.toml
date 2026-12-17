@@ -43,3 +43,4 @@ rand_core = { version = "0.6", features = ["getrandom"] }
 rosu-map = "0.2.1"
 rosu-pp = { git = "https://github.com/Apeuriox/rosu-pp.git", branch = "pp-rework-202607" }
 rosu-pp-official = { package = "rosu-pp", version = "4.0.1" }
+osu-difficulty-runtime = { path = "crates/osu-difficulty-runtime" }

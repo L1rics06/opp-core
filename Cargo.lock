@@ -2064,6 +2064,7 @@ dependencies = [
  "mania-converter",
  "md-5",
  "notify",
+ "osu-difficulty-runtime",
  "rand_core 0.6.4",
  "rayon",
  "realm-db-reader",

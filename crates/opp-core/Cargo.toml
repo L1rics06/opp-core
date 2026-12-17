@@ -42,6 +42,7 @@ rand_core.workspace = true
 rosu-map.workspace = true
 rosu-pp.workspace = true
 rosu-pp-official.workspace = true
+osu-difficulty-runtime.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 winreg.workspace = true
