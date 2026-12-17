@@ -8,7 +8,8 @@ use serde::Deserialize;
 
 use crate::Core;
 use crate::features::translation::{
-    self, models::TranslationOutcome, models::TranslationTestResult,
+    self,
+    models::{TranslationOutcome, TranslationTestResult},
 };
 use crate::log_info;
 

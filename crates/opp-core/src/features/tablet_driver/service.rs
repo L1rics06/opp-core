@@ -244,9 +244,28 @@ pub fn stop(runtime: &OtdRuntime) -> CommandResult<()> {
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// 宿主与 HTTP 接口共用的组合入口：对应 OPP 命令层的薄封装。
-// ---------------------------------------------------------------------------
+/// 把当前配置文件复制到目标目录，文件名带时间戳；返回备份文件的完整路径。
+pub fn backup(settings: &AppSettings, destination: &Path) -> CommandResult<String> {
+    let source = find_config().ok_or_else(|| {
+        CommandError::new("OTD_CONFIG_NOT_FOUND", "未找到 OpenTabletDriver 配置文件")
+    })?;
+    if !destination.is_dir() {
+        return Err(CommandError::new(
+            "OTD_BACKUP_DIRECTORY_INVALID",
+            "备份目录不存在",
+        ));
+    }
+    let file = destination.join(format!(
+        "OpenTabletDriver-backup-{}.json",
+        chrono::Utc::now().format("%Y%m%d-%H%M%S")
+    ));
+    fs::copy(&source, &file).map_err(|e| CommandError::new("OTD_BACKUP_FAILED", e.to_string()))?;
+    // `settings` 参数当前未参与备份逻辑。
+    let _ = settings;
+    Ok(file.display().to_string())
+}
+
+// 以下四个入口从 `Core` 取设置与运行时，供宿主命令层和 HTTP 接口共用。
 
 /// 读取设置并汇总 OTD 当前状态。
 pub fn current_status(core: &crate::Core) -> CommandResult<OtdStatus> {
@@ -275,27 +294,6 @@ pub fn backup_to(core: &crate::Core, destination: &Path) -> CommandResult<String
 /// 读取当前应用设置快照。
 fn settings(core: &crate::Core) -> CommandResult<AppSettings> {
     core.store.settings_snapshot()
-}
-
-/// 把当前配置文件复制到目标目录，文件名带时间戳；返回备份文件的完整路径。
-pub fn backup(settings: &AppSettings, destination: &Path) -> CommandResult<String> {
-    let source = find_config().ok_or_else(|| {
-        CommandError::new("OTD_CONFIG_NOT_FOUND", "未找到 OpenTabletDriver 配置文件")
-    })?;
-    if !destination.is_dir() {
-        return Err(CommandError::new(
-            "OTD_BACKUP_DIRECTORY_INVALID",
-            "备份目录不存在",
-        ));
-    }
-    let file = destination.join(format!(
-        "OpenTabletDriver-backup-{}.json",
-        chrono::Utc::now().format("%Y%m%d-%H%M%S")
-    ));
-    fs::copy(&source, &file).map_err(|e| CommandError::new("OTD_BACKUP_FAILED", e.to_string()))?;
-    // `settings` 参数当前未参与备份逻辑。
-    let _ = settings;
-    Ok(file.display().to_string())
 }
 
 #[cfg(test)]

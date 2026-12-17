@@ -25,6 +25,7 @@ CI runs the first three on windows-latest and ubuntu-22.04.
 
 - `domain/` — models shared across features.
 - `features/<x>/` — business logic: `models`, `adapters`, `service`.
+- `tools/<x>/` — single-purpose tools without persistent state (archive guard, mania chart tools).
 - `infrastructure/` — network, storage, platform, logging, task pools.
 - `core.rs` — `Core`, the service container.
 - `events.rs`, `runtime.rs`, `hooks.rs`, `error.rs` — host-independent runtime facilities.

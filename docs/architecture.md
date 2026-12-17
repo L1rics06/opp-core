@@ -52,8 +52,9 @@ impl Core {
 ## 5. HTTP 接口约定
 
 - 路由前缀 `/v1`。请求与响应都是 JSON，字段名与 Rust 模型一致（snake_case，不做驼峰转换）。路径中的多词段落同样使用 snake_case（例如 `/v1/local_database`），与 JSON 字段命名保持一致。
-- 处理函数用 `axum::extract::State<Arc<Core>>` 取服务容器；请求体用 `ApiJson<T>`（把反序列化失败转成 `INVALID_ARGS`）；查询参数用 `Query`，路径参数用 `Path`。
-- 处理函数返回 `Result<Json<T>, ApiError>`。`ApiError(CommandError)` 的响应是"状态码 + `CommandError` 的 JSON"。
+- 处理函数用 `axum::extract::State<Arc<Core>>` 取服务容器；请求体用 `ApiJson<T>`，查询串用 `RawQuery`，路径参数用 `Path<String>`。三者解析失败都返回 `INVALID_ARGS`，不使用 axum 自带的纯文本拒绝响应；`server/params.rs` 提供 `u64` 路径参数和必填查询参数的解析。
+- 同步且会访问磁盘或进程的服务函数，经 `infrastructure::tasks::blocking_io` 卸载后再调用。
+- 处理函数返回 `Result<Json<T>, ApiError>`。`ApiError(CommandError)` 的响应是"状态码 + `CommandError` 的 JSON"。无返回值的服务函数对应 `200` 与正文 `null`（不使用 204）。
 - 状态码：
 
 | 条件 | 状态码 |
