@@ -244,6 +244,39 @@ pub fn stop(runtime: &OtdRuntime) -> CommandResult<()> {
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// 宿主与 HTTP 接口共用的组合入口：对应 OPP 命令层的薄封装。
+// ---------------------------------------------------------------------------
+
+/// 读取设置并汇总 OTD 当前状态。
+pub fn current_status(core: &crate::Core) -> CommandResult<OtdStatus> {
+    Ok(status(&core.otd, &settings(core)?))
+}
+
+/// 校验可执行文件路径、写入设置并返回最新状态。
+pub fn set_executable(core: &crate::Core, path: &Path) -> CommandResult<OtdStatus> {
+    let executable = validate_executable(path)?;
+    core.store.update(|persisted| {
+        persisted.settings.otd_executable_path = Some(executable.display().to_string())
+    })?;
+    Ok(status(&core.otd, &settings(core)?))
+}
+
+/// 按当前设置启动托管实例；应用启动与接口共用。
+pub fn start_managed(core: &crate::Core) -> CommandResult<()> {
+    start(&core.otd, &settings(core)?)
+}
+
+/// 读取设置并把当前配置备份到目标目录。
+pub fn backup_to(core: &crate::Core, destination: &Path) -> CommandResult<String> {
+    backup(&settings(core)?, destination)
+}
+
+/// 读取当前应用设置快照。
+fn settings(core: &crate::Core) -> CommandResult<AppSettings> {
+    core.store.settings_snapshot()
+}
+
 /// 把当前配置文件复制到目标目录，文件名带时间戳；返回备份文件的完整路径。
 pub fn backup(settings: &AppSettings, destination: &Path) -> CommandResult<String> {
     let source = find_config().ok_or_else(|| {

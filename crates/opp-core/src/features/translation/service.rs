@@ -16,7 +16,7 @@ use super::{
         baidu::BaiduProvider, google_free::GoogleFreeProvider, openai_compat::OpenAiCompatProvider,
         tencent::TencentProvider,
     },
-    models::TranslationOutcome,
+    models::{TranslationOutcome, TranslationTestResult},
     ports::TranslationProvider,
 };
 
@@ -229,10 +229,9 @@ pub fn should_translate(text: &str, target: &str) -> bool {
 
 /// 出站翻译（用户输入框 → 目标语言）；`target_override` 缺省取设置值。
 ///
-/// 翻译凭据由调用方读取（core 不持有系统密钥环），经 `credential` 传入。
+/// 翻译凭据由本函数自行从系统密钥环（`core.credentials`）读取。
 pub async fn translate_outgoing(
     state: &crate::Core,
-    credential: Option<String>,
     texts: Vec<String>,
     target_override: Option<String>,
 ) -> CommandResult<Vec<TranslationOutcome>> {
@@ -259,6 +258,7 @@ pub async fn translate_outgoing(
     let target = target_override
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| settings.translation_outgoing_target_lang.clone());
+    let credential = state.credentials.get_translation_credential()?;
     state
         .translation
         .translate(&settings, credential.as_deref(), &texts, &target)
@@ -266,12 +266,8 @@ pub async fn translate_outgoing(
 }
 
 /// 入站自动翻译（IRC 聊天消息）：未启用/无需翻译/失败一律返回 `None`，
-/// 聊天流本身绝不因翻译失败而中断。翻译凭据由调用方读取并传入。
-pub async fn translate_incoming(
-    state: &crate::Core,
-    credential: Option<String>,
-    text: &str,
-) -> Option<String> {
+/// 聊天流本身绝不因翻译失败而中断。翻译凭据由本函数自行从系统密钥环读取。
+pub async fn translate_incoming(state: &crate::Core, text: &str) -> Option<String> {
     let settings = state.store.settings_snapshot().ok()?;
     if !settings.translation_enabled || settings.translation_provider == "off" {
         return None;
@@ -279,6 +275,7 @@ pub async fn translate_incoming(
     if !should_translate(text, &settings.translation_target_lang) {
         return None;
     }
+    let credential = state.credentials.get_translation_credential().ok()?;
     let mut results = state
         .translation
         .translate(
@@ -292,6 +289,60 @@ pub async fn translate_incoming(
     let translated = results.pop()?.text;
     // 译文与原文相同（已是目标语言/模型原样保留）时不展示，避免视觉噪音。
     (translated != text).then_some(translated)
+}
+
+/// 保存或清除翻译服务凭据（只存系统密钥环）；空白输入视为清除。
+pub fn set_credential(state: &crate::Core, credential: Option<String>) -> CommandResult<()> {
+    let value = credential
+        .map(|input| input.trim().to_owned())
+        .unwrap_or_default();
+    crate::log_info!(
+        "translation",
+        "翻译凭据更新：{}",
+        if value.is_empty() {
+            "清除"
+        } else {
+            "已保存"
+        }
+    );
+    state.credentials.set_translation_credential(&value)
+}
+
+/// 用一条固定样例验证当前翻译配置。
+pub async fn test_connection(state: &crate::Core) -> CommandResult<TranslationTestResult> {
+    crate::log_info!("translation", "连通性测试开始");
+    // 样例刻意包含游戏黑话，顺带检验俚语处理是否自然。
+    let sample = "gg wp everyone, that map was pure farm";
+    let settings = state
+        .store
+        .settings_snapshot()
+        .map_err(|_| CommandError::new("SETTINGS_LOCKED", "设置状态不可用"))?;
+    if settings.translation_provider == "off" {
+        return Err(CommandError::new(
+            "TRANSLATION_DISABLED",
+            "翻译功能已关闭，请先选择翻译服务",
+        ));
+    }
+    let target = settings.translation_target_lang.clone();
+    let credential = state.credentials.get_translation_credential()?;
+    let mut results = state
+        .translation
+        .translate(
+            &settings,
+            credential.as_deref(),
+            &[sample.to_owned()],
+            &target,
+        )
+        .await?;
+    let outcome = results
+        .pop()
+        .ok_or_else(|| CommandError::new("TRANSLATION_PARSE_ERROR", "测试未返回结果"))?;
+    crate::log_info!("translation", "连通性测试通过：提供方 {}", outcome.provider);
+    Ok(TranslationTestResult {
+        provider: outcome.provider,
+        target,
+        translated_text: outcome.text,
+    })
 }
 
 #[cfg(test)]

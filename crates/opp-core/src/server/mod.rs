@@ -6,8 +6,18 @@ mod auth;
 mod error;
 mod events;
 mod guard;
+mod local_database;
+mod osekai;
+mod otd;
+mod params;
+mod playlists;
 mod settings;
 mod system;
+mod tools;
+mod translation;
+
+#[cfg(test)]
+mod test_support;
 
 pub use error::{ApiError, ApiJson};
 
@@ -17,7 +27,7 @@ use std::sync::Arc;
 
 use axum::{
     Extension, Router, middleware,
-    routing::{get, post},
+    routing::{get, post, put},
 };
 
 use crate::Core;
@@ -52,6 +62,38 @@ impl Server {
                 "/settings/onboarding/{page_id}",
                 post(settings::mark_page_onboarding),
             )
+            .route("/osekai/medals", get(osekai::get_medals))
+            .route("/osekai/medals/{medal_id}", get(osekai::get_medal_detail))
+            .route(
+                "/osekai/medals/{medal_id}/beatmaps",
+                get(osekai::get_medal_beatmaps),
+            )
+            .route("/playlists", get(playlists::fetch_music_playlist))
+            .route(
+                "/playlists/netease/{playlist_id}",
+                get(playlists::fetch_netease_playlist),
+            )
+            .route("/tools/mania/convert", post(tools::convert_mania_beatmaps))
+            .route(
+                "/tools/mania/lanes/inspect",
+                post(tools::inspect_mania_lanes),
+            )
+            .route("/tools/mania/lanes/reduce", post(tools::reduce_mania_lanes))
+            .route("/otd", get(otd::get_status))
+            .route("/otd/executable", put(otd::set_executable))
+            .route("/otd/start", post(otd::start))
+            .route("/otd/stop", post(otd::stop))
+            .route("/otd/backup", post(otd::backup))
+            .route("/translation/texts", post(translation::translate_texts))
+            .route("/translation/credential", put(translation::set_credential))
+            .route("/translation/test", post(translation::test_connection))
+            .route("/local_database", get(local_database::get_status))
+            .route(
+                "/local_database/initialize",
+                post(local_database::initialize),
+            )
+            .route("/local_database/retry", post(local_database::retry))
+            .route("/local_database/locate", post(local_database::locate))
             .route("/events", get(events::events_ws));
         if let Some(token) = &self.token {
             api = api.route_layer(middleware::from_fn_with_state(
