@@ -24,6 +24,10 @@ reqwest.workspace = true
 url.workspace = true
 rayon.workspace = true
 rusqlite.workspace = true
+sha2.workspace = true
+hmac.workspace = true
+md-5.workspace = true
+walkdir.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 winreg.workspace = true
