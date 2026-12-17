@@ -29,6 +29,7 @@ CI runs the first three on windows-latest and ubuntu-22.04.
 - `core.rs` — `Core`, the service container.
 - `events.rs`, `runtime.rs`, `hooks.rs`, `error.rs` — host-independent runtime facilities.
 - `server/` (cargo feature `server`) — HTTP routes and the WebSocket event stream.
+- `crates/opp-core-cli` — the `opp-core` binary (`serve`, `capabilities`).
 
 `docs/architecture.md` is the authoritative description of layers and conventions.
 
@@ -54,7 +55,7 @@ Follow `docs/architecture.md` section 5: prefix `/v1`, JSON with snake_case fiel
 
 ## Security
 
-The server binds to loopback only; no binary may expose it before authentication and Origin/Host checks are in place. Never expose self-update.
+Anything exposed outside the process must use `Server::with_token`: `/v1` routes require a bearer token, the WebSocket authenticates with its first frame, and `Host`/`Origin` must be loopback. `Server::new` (no token) is for in-process tests only. The server binds to loopback only. Never expose self-update.
 
 ## Stays Out of Core
 

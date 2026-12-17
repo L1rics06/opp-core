@@ -67,7 +67,23 @@ impl Core {
 - `GET /healthz`：200，正文 `ok`（不带前缀）。
 - `GET /v1/capabilities`：当前平台能力开关。
 - `GET /v1/events`：WebSocket，只由服务端推送。帧格式 `{"event":<名字>,"target":<可选>,"payload":<载荷>}`，`target` 为 `None` 时省略。Ping 回 Pong；客户端发来的消息一律忽略，连接保持。
-- **鉴权、Origin/Host 校验与数据目录锁在后续阶段加入。在它们加入之前，不得有任何二进制绑定并对外提供这个服务。**
+- **访问控制**：对外服务必须用 `Server::with_token` 构造。
+  - `/v1` 下的接口要求请求头 `Authorization: Bearer <令牌>`，令牌用恒定时间比较；缺失或错误返回 401。
+  - `GET /v1/events` 的升级请求不要求该请求头：客户端连接后须在 5 秒内发送第一帧 `{"auth":"<令牌>"}`，服务端通过后回 `{"auth":"ok"}` 并开始推送，否则以关闭码 4003 断开。未配置令牌时服务端同样先发 `{"auth":"ok"}`。
+  - `/v1` 下的请求若带 `Host` 或 `Origin`，其主机名必须是回环主机（`127.0.0.1`、`localhost`、`::1` 或以 `.localhost` 结尾），否则返回 403；两个头都不带时放行（curl 等非浏览器客户端）。
+  - `Server::new`（无令牌）只供进程内测试使用。
+
+## 5.1 命令行 `opp-core`（crate `opp-core-cli`）
+
+```text
+opp-core serve [--data-dir <目录>] [--listen <地址>] [--token-file <路径>]
+opp-core capabilities
+```
+
+- 只允许监听回环地址，默认 `127.0.0.1:0`（端口由系统分配）。
+- 令牌保存在 `<数据目录>/core.token`（不存在时生成 64 个十六进制字符），实际端口写入 `<数据目录>/core.port`（Ctrl+C 优雅退出时删除；进程被强制结束时该文件会残留）。
+- 用 `<数据目录>/core.lock` 的文件锁保证同一数据目录同时只有一个进程；重复启动直接报错退出。
+- 默认数据目录：Windows 为 `%APPDATA%\opp-core`，其他系统为 `$XDG_DATA_HOME/opp-core` 或 `~/.local/share/opp-core`。
 
 已实现的接口：
 

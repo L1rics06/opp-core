@@ -23,6 +23,15 @@ impl IntoResponse for ApiError {
     }
 }
 
+/// 构造 `{"code":..,"message":..}` 形式的 JSON 错误响应，供本目录内的校验中间件共用。
+pub(crate) fn json_error(status: StatusCode, code: &str, message: &str) -> Response {
+    (
+        status,
+        Json(serde_json::json!({ "code": code, "message": message })),
+    )
+        .into_response()
+}
+
 /// 按稳定错误码与限流标记决定 HTTP 状态码。
 fn status_code(error: &CommandError) -> StatusCode {
     if matches!(
