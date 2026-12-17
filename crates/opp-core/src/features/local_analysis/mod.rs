@@ -15,14 +15,15 @@ pub mod service;
 // stable / lazer 安装与数据目录探测及用户覆盖路径持久化。
 pub mod sources;
 
-pub use export::copy_directory;
 pub use export::copy_local_beatmaps;
+// 供宿主的测试搭建临时谱面目录。
+pub use export::copy_directory;
 pub use models::BeatmapQuery;
 pub use models::{
     LocalBeatmapSummary, LocalClient, LocalPresenceState, LocalSkinSummary, SkinQuery, SkinSort,
     SortDirection, StrainAnalysis, StrainSeries,
 };
-// 测试构造谱面摘要时需要资源引用，仅测试构建可见。
+// 供宿主的测试构造谱面摘要。
 pub use models::LocalResourceRef;
 pub use music::{MusicAsset, MusicCandidate};
 pub use service::LocalAnalysisService;
