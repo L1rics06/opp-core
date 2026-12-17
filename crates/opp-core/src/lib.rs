@@ -7,6 +7,7 @@ pub mod features;
 pub mod hooks;
 pub mod infrastructure;
 pub mod runtime;
+pub mod tools;
 
 mod core;
 

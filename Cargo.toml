@@ -29,3 +29,5 @@ sha2 = "0.10"
 hmac = "0.12"
 md-5 = "0.10"
 walkdir = "2"
+tempfile = "3"
+mania-converter = { git = "https://github.com/Siflorite/mania-converter-rust", rev = "5dcfc2205529485c060345b7f04df1c3bf9897ae" }
