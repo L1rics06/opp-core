@@ -17,7 +17,7 @@ cargo test --workspace --all-features
 cargo test -p opp-core   # must also build without the `server` feature
 ```
 
-CI runs the first three on windows-latest and ubuntu-22.04.
+CI runs the first three on windows-latest and ubuntu-22.04. On Linux the credential store needs `libdbus-1-dev` (same as OPP's release workflow), which CI installs itself.
 
 **Stage gate.** The local gates only prove the host platform. Every push to `main` runs CI, and a stage is finished only when the run for its commit is green on both platforms. Check it before starting the next stage and fix failures first. The repository is public, so the result can be read without credentials:
 
