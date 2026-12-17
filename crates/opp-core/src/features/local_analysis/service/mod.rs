@@ -2,6 +2,7 @@ mod artwork;
 mod data;
 mod database;
 mod music;
+pub mod operations;
 mod query;
 mod stage;
 

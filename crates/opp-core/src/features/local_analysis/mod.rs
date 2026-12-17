@@ -27,6 +27,8 @@ pub use models::{
 pub use models::LocalResourceRef;
 pub use music::{MusicAsset, MusicCandidate};
 pub use service::LocalAnalysisService;
+// 供宿主命令层与 HTTP 接口共用的线程池卸载操作入口。
+pub use service::operations::*;
 /// 供收藏等功能做轻量联表的谱面资源元组：
 /// `(beatmap_md5, 谱面摘要, tags, source)`，不触发 `.osu` 重读。
 pub type CollectionResource = (Option<String>, LocalBeatmapSummary, String, String);
