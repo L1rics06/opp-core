@@ -19,6 +19,15 @@ cargo test -p opp-core   # must also build without the `server` feature
 
 CI runs the first three on windows-latest and ubuntu-22.04.
 
+**Stage gate.** The local gates only prove the host platform. Every push to `main` runs CI, and a stage is finished only when the run for its commit is green on both platforms. Check it before starting the next stage and fix failures first. The repository is public, so the result can be read without credentials:
+
+```bash
+curl -s "https://api.github.com/repos/L1rics06/opp-core/actions/runs?per_page=3"   # status and conclusion per run
+curl -s "https://api.github.com/repos/L1rics06/opp-core/commits/<sha>/check-runs"  # which job failed
+```
+
+Job logs need a token with admin rights to the repository (`gh run view <run-id> --log-failed`). A private item that is used only by platform-conditional code (`#[cfg(windows)]`, `#[cfg(not(windows))]`, `#[cfg(unix)]`, `#[cfg(target_os = "linux")]`) needs the same condition, otherwise clippy fails with `dead_code` on the other platform.
+
 ## Repository Layout
 
 `crates/opp-core/src/`:

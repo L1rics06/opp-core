@@ -57,6 +57,7 @@ fn loopback_proxy() -> Option<String> {
 }
 
 /// 为缺少协议前缀的代理地址补上 `http://`。
+#[cfg(windows)]
 fn normalize_http_proxy(value: &str) -> String {
     if value.contains("://") {
         value.to_string()
