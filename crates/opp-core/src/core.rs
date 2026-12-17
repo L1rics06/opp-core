@@ -10,6 +10,16 @@ pub struct Core {
     pub translation: std::sync::Arc<crate::features::translation::TranslationService>,
     /// OpenTabletDriver（OTD）共享运行时。
     pub otd: std::sync::Arc<crate::features::tablet_driver::OtdRuntime>,
+    /// osu! API 客户端：授权码换取令牌与刷新令牌。
+    pub api: crate::infrastructure::osu_api::OsuApi,
+    /// 账号头像本地缓存。
+    pub avatar_cache: crate::features::account::AvatarCache,
+    /// 系统凭据存储（密钥环）。
+    pub credentials: crate::features::account::CredentialStore,
+    /// 进行中的一次 OAuth 授权流程。
+    pub oauth: std::sync::Mutex<crate::features::account::OAuthRuntime>,
+    /// 令牌刷新互斥锁：并发触发刷新时只放行一个任务真正请求令牌端点。
+    pub token_refresh: tokio::sync::Mutex<()>,
 }
 
 impl Core {
@@ -25,6 +35,11 @@ impl Core {
                 crate::features::translation::TranslationService::new(),
             ),
             otd: std::sync::Arc::new(crate::features::tablet_driver::OtdRuntime::default()),
+            api: crate::infrastructure::osu_api::OsuApi::new()?,
+            avatar_cache: crate::features::account::AvatarCache::new(data_dir)?,
+            credentials: crate::features::account::CredentialStore,
+            oauth: std::sync::Mutex::new(crate::features::account::OAuthRuntime::default()),
+            token_refresh: tokio::sync::Mutex::new(()),
         })
     }
 }
