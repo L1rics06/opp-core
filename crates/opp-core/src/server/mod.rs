@@ -7,6 +7,7 @@ mod error;
 mod events;
 mod guard;
 mod local_database;
+mod local_library;
 mod osekai;
 mod otd;
 mod params;
@@ -94,6 +95,74 @@ impl Server {
             )
             .route("/local_database/retry", post(local_database::retry))
             .route("/local_database/locate", post(local_database::locate))
+            .route("/library/storage", get(local_library::get_storage))
+            .route("/library/migrate", post(local_library::migrate))
+            .route("/library/sources", get(local_library::get_sources))
+            .route(
+                "/library/sources/{client}",
+                put(local_library::set_source).delete(local_library::reset_source),
+            )
+            .route(
+                "/library/index_status",
+                get(local_library::get_index_status),
+            )
+            .route("/library/summary", get(local_library::get_summary))
+            .route("/library/scan", post(local_library::scan))
+            .route("/library/scan/cancel", post(local_library::cancel_scan))
+            .route(
+                "/library/scores/refresh",
+                post(local_library::refresh_scores),
+            )
+            .route(
+                "/library/beatmap_presence",
+                post(local_library::beatmap_presence),
+            )
+            .route(
+                "/library/beatmaps/query",
+                post(local_library::query_beatmaps),
+            )
+            .route(
+                "/library/beatmap_sets/query",
+                post(local_library::query_beatmap_sets),
+            )
+            .route(
+                "/library/beatmap_sets/pick_random",
+                post(local_library::pick_random),
+            )
+            .route(
+                "/library/artwork_sample",
+                get(local_library::get_artwork_sample),
+            )
+            .route(
+                "/library/beatmaps/detail",
+                post(local_library::beatmap_detail),
+            )
+            .route("/library/beatmaps/path", post(local_library::beatmap_path))
+            .route(
+                "/library/beatmaps/background",
+                post(local_library::beatmap_background),
+            )
+            .route(
+                "/library/beatmaps/audio",
+                post(local_library::beatmap_audio),
+            )
+            .route(
+                "/library/beatmap_sets/get",
+                post(local_library::get_beatmap_set),
+            )
+            .route(
+                "/library/beatmap_sets/export",
+                post(local_library::export_beatmap_set),
+            )
+            .route("/library/skins/query", post(local_library::query_skins))
+            .route("/library/skins/detail", post(local_library::skin_detail))
+            .route("/library/skins/preview", post(local_library::skin_preview))
+            .route("/library/skins/asset", post(local_library::skin_asset))
+            .route(
+                "/library/skins/asset/replace",
+                post(local_library::replace_skin_asset),
+            )
+            .route("/library/skins/export", post(local_library::export_skin))
             .route("/events", get(events::events_ws));
         if let Some(token) = &self.token {
             api = api.route_layer(middleware::from_fn_with_state(
