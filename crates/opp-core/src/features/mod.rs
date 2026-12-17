@@ -6,14 +6,20 @@ pub mod account;
 pub mod settings;
 // 社区联机房间与赛事查询。
 pub mod community;
+// 本地库路径探测、扫描索引与谱面/皮肤资源访问。
+pub mod local_analysis;
 // 本地库数据库的定位、初始化与迁移状态。
 pub mod local_database;
+// 本地成绩刷新。
+pub mod local_scores;
 // 公开音乐歌单链接识别及来源适配。
 pub mod music_playlists;
 // 网易云歌单拉取与曲目解析。
 pub mod netease_playlist;
 // OpenTabletDriver（OTD）进程与配置管理。
 pub mod tablet_driver;
+// 在线谱面搜索与多镜像下载。
+pub mod online_beatmaps;
 // Osekai 奖章数据查询。
 pub mod osekai;
 // 聊天翻译：多提供方文本翻译（Google 免费端点/腾讯云/百度/OpenAI 兼容 LLM）。
