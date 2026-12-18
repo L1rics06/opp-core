@@ -44,6 +44,14 @@ pub async fn mark_page_onboarding(
     ))
 }
 
+/// 持久化新设置，返回保存后的完整设置。
+pub async fn update_settings(
+    State(core): State<Arc<Core>>,
+    ApiJson(settings): ApiJson<AppSettings>,
+) -> Result<Json<AppSettings>, ApiError> {
+    Ok(Json(settings::update(&core, settings).await?))
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -68,6 +76,21 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .method("POST")
+                    .uri(uri)
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_owned()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    }
+
+    async fn put_json(router: &axum::Router, uri: &str, body: &str) -> axum::response::Response {
+        router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
                     .uri(uri)
                     .header("content-type", "application/json")
                     .body(Body::from(body.to_owned()))
@@ -136,6 +159,32 @@ mod tests {
     async fn missing_version_field_is_invalid_args() {
         let (router, _dir) = test_router();
         let response = post_json(&router, "/v1/settings/onboarding", "{}").await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(response_json(response).await["code"], "INVALID_ARGS");
+    }
+
+    #[tokio::test]
+    async fn put_settings_with_empty_object_uses_serde_defaults() {
+        let (router, _dir) = test_router();
+        let response = put_json(&router, "/v1/settings", "{}").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        // `AppSettings` 的所有字段都带 serde 默认值，`{}` 反序列化为默认设置
+        // （默认缓存上限是 512 MiB，而非钳制下限 64）。
+        assert_eq!(response_json(response).await["cache_limit_mb"], 512);
+    }
+
+    #[tokio::test]
+    async fn put_settings_clamps_cache_limit_mb_into_range() {
+        let (router, _dir) = test_router();
+        let response = put_json(&router, "/v1/settings", r#"{"cache_limit_mb":1}"#).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response_json(response).await["cache_limit_mb"], 64);
+    }
+
+    #[tokio::test]
+    async fn put_settings_with_invalid_json_body_is_invalid_args() {
+        let (router, _dir) = test_router();
+        let response = put_json(&router, "/v1/settings", "{not json").await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         assert_eq!(response_json(response).await["code"], "INVALID_ARGS");
     }

@@ -2,6 +2,7 @@
 //
 // 对外服务必须经过令牌校验与本机校验；只有 `Server::new`（无令牌）仅供进程内测试使用。
 
+mod account;
 mod auth;
 mod error;
 mod events;
@@ -29,7 +30,7 @@ use std::sync::Arc;
 
 use axum::{
     Extension, Router, middleware,
-    routing::{get, post, put},
+    routing::{delete, get, post, put},
 };
 
 use crate::Core;
@@ -58,7 +59,21 @@ impl Server {
     pub fn router(&self) -> Router {
         let mut api = Router::new()
             .route("/capabilities", get(system::capabilities))
-            .route("/settings", get(settings::get_settings))
+            .route("/account", get(account::get_auth_status))
+            .route(
+                "/account/oauth",
+                post(account::begin_oauth).delete(account::cancel_oauth),
+            )
+            .route("/account/credentials", put(account::save_credentials))
+            .route("/account/disconnect", post(account::disconnect))
+            .route("/account/profile", get(account::get_own_profile))
+            .route("/account/scores", get(account::get_scores))
+            .route("/account/cache", delete(account::clear_cache))
+            .route("/account/avatar", post(account::resolve_avatar))
+            .route(
+                "/settings",
+                get(settings::get_settings).put(settings::update_settings),
+            )
             .route("/settings/onboarding", post(settings::mark_onboarding))
             .route(
                 "/settings/onboarding/{page_id}",

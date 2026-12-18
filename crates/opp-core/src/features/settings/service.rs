@@ -62,6 +62,32 @@ pub async fn mark_page_onboarding_seen(
     .await?
 }
 
+/// 持久化新设置：钳制缓存上限、补默认下载目录，并广播动效偏好的变化。
+pub async fn update(core: &Core, mut settings: AppSettings) -> CommandResult<AppSettings> {
+    let local_analysis = std::sync::Arc::clone(&core.local_analysis);
+    let store = std::sync::Arc::clone(&core.store);
+    crate::infrastructure::tasks::blocking_io(
+        "update_settings",
+        move || -> CommandResult<AppSettings> {
+            settings.cache_limit_mb = settings.cache_limit_mb.clamp(64, 10_240);
+            if settings.beatmap_download_directory.is_none() {
+                settings.beatmap_download_directory = default_download_directory();
+            }
+            local_analysis.set_thumbnail_cache_limit_mb(settings.cache_limit_mb)?;
+            let motion_changed = store.update_settings(|stored| {
+                let changed = stored.reduce_motion != settings.reduce_motion;
+                *stored = settings.clone();
+                changed
+            })?;
+            if motion_changed {
+                crate::emit("motion-preference-changed", &settings.reduce_motion);
+            }
+            Ok(settings)
+        },
+    )
+    .await?
+}
+
 fn default_download_directory() -> Option<String> {
     crate::infrastructure::platform::default_download_dir().map(|path| path.display().to_string())
 }
@@ -71,7 +97,7 @@ mod tests {
     use crate::Core;
     use crate::domain::AppSettings;
 
-    use super::{get, mark_onboarding_seen, mark_page_onboarding_seen};
+    use super::{get, mark_onboarding_seen, mark_page_onboarding_seen, update};
 
     fn settings_json(settings: &AppSettings) -> serde_json::Value {
         serde_json::to_value(settings).expect("设置可序列化")
@@ -116,5 +142,25 @@ mod tests {
             .await
             .expect("合法页面标识应成功");
         assert_eq!(settings_json(&ok)["page_onboarding_versions"]["tour_1"], 2);
+    }
+
+    #[tokio::test]
+    async fn update_clamps_cache_limit_mb_into_range() {
+        let dir = tempfile::tempdir().expect("创建临时目录");
+        let core = Core::new(dir.path()).expect("装配核心");
+        let too_large = update(
+            &core,
+            serde_json::from_str::<AppSettings>("{\"cache_limit_mb\":999999}").expect("设置"),
+        )
+        .await
+        .expect("保存过大的缓存上限");
+        assert_eq!(too_large.cache_limit_mb, 10_240);
+        let too_small = update(
+            &core,
+            serde_json::from_str::<AppSettings>("{\"cache_limit_mb\":1}").expect("设置"),
+        )
+        .await
+        .expect("保存过小的缓存上限");
+        assert_eq!(too_small.cache_limit_mb, 64);
     }
 }
