@@ -1746,7 +1746,13 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let core = core_with_stable_root(app.path(), root.path());
         let db_path = root.path().join("collection.db");
-        assert_eq!(stable_path(&core).unwrap(), db_path);
+        // Windows TEMP can use a short alias such as RUNNER~1. The file does not exist yet.
+        let resolved = stable_path(&core).unwrap();
+        assert_eq!(resolved.file_name(), db_path.file_name());
+        assert_eq!(
+            resolved.parent().unwrap().canonicalize().unwrap(),
+            root.path().canonicalize().unwrap()
+        );
 
         write_db(
             &db_path,
@@ -1857,8 +1863,10 @@ mod tests {
 
         let status = get_collection_backup_status(LocalClient::Stable, &core).unwrap();
         assert_eq!(
-            status.target.as_deref(),
-            Some(db_path.to_string_lossy().as_ref())
+            std::path::Path::new(status.target.as_deref().unwrap())
+                .canonicalize()
+                .unwrap(),
+            db_path.canonicalize().unwrap()
         );
         assert!(status.backups.is_empty());
         assert!(status.fingerprint.is_some());
