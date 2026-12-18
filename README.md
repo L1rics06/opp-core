@@ -5,7 +5,15 @@
 
 Headless core of the osu! toolkit OPP: a pure Rust library with an optional local HTTP API.
 
-opp-core 是 [OPP](https://github.com/osuplusplus/OPP) 使用的 osu! 工具库。它能独立运行，提供 Rust 接口、命令行工具和可选的本机 HTTP 服务，不依赖 Tauri。项目由社区维护，与 osu! 官方无隶属关系。
+opp-core 是从 [OPP](https://github.com/osuplusplus/OPP) 抽取的 osu! 工具库。它能独立运行，提供 Rust 接口、命令行工具和可选的本机 HTTP 服务，不依赖 OPP 或 Tauri。项目由社区维护，与 osu! 官方无隶属关系。
+
+[阅读 Wiki](https://l1rics06.github.io/opp-core/) · [架构与接口](docs/architecture.md) · [Playground 实现目标](docs/playground.md)
+
+## 为什么叫它「游乐场」
+
+我们希望同一套 osu! 能力能让大家自由试验新技术栈，也能让不会编程的玩家参与创造。比如，你只想在今晚直播时，连续重开十次就收到一次换图提醒。能否用一句话让 Agent 写出这条规则，用几段游玩记录试一试，下播后再把它干净地撤掉？
+
+这是 [OPP Playground](docs/playground.md) 的第一个实验设想。我们计划先验证插件的动态组合、事件回放和安全卸载，再探索用稳定的接口契约逐步替代客户端对特定 Tauri 命令的依赖。插件运行时尚未实现。
 
 欢迎用 GPUI、Flutter、Electron 或自己喜欢的技术栈试做客户端。可以先从一个小功能开始，例如列出本地谱面，或在启动游戏前检查目标客户端是否可用。遇到接口缺口，欢迎[提出建议](https://github.com/L1rics06/opp-core/issues/new/choose)或提交 PR。
 
@@ -15,7 +23,7 @@ opp-core 是 [OPP](https://github.com/osuplusplus/OPP) 使用的 osu! 工具库�
 - 查询本地谱库、成绩和相似谱面，搜索并下载在线谱面，读取收藏和备份 Stable 数据。
 - 在 Rust 宿主中管理 Danser 渲染队列、探测 FFmpeg 编码器、构建音乐队列并解析比赛图池。
 
-OPP 按版本接入核心库。各模块的 Rust 和 HTTP 覆盖范围见[迁移进度](docs/migration-progress.md)，不同环境的可用条件见[兼容矩阵](docs/compatibility-matrix.md)。
+各模块的 Rust 和 HTTP 覆盖范围见[迁移进度](docs/migration-progress.md)，不同环境的可用条件见[兼容矩阵](docs/compatibility-matrix.md)。
 
 ## 快速开始
 

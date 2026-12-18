@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ page.title | escape }} · {{ site.title }}</title>
+  <link rel="stylesheet" href="{{ '/wiki.css' | relative_url }}">
+</head>
+<body>
+  <header>
+    <div class="bar">
+      <a class="brand" href="{{ '/' | relative_url }}">
+        <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="3">
+          <circle cx="16" cy="16" r="13"/><circle cx="16" cy="16" r="7"/>
+          <circle cx="25" cy="7" r="4" fill="currentColor" stroke="var(--paper)" stroke-width="2"/>
+        </svg>
+        opp-core <span>Wiki</span>
+      </a>
+      <a href="https://github.com/{{ site.repository }}">GitHub ↗</a>
+    </div>
+  </header>
+  <div class="columns">
+    <nav aria-label="文档导航">
+      {% for item in site.navigation %}
+        {% assign file = item[0] | append: '.md' %}
+        {% assign path = item[0] | append: '.html' | prepend: '/' %}
+        {% if item[0] == 'index' %}{% assign path = '/' %}{% endif %}
+        <a href="{{ path | relative_url }}"{% if page.path == file %} aria-current="page"{% endif %}>{{ item[1] }}</a>
+      {% endfor %}
+    </nav>
+    <main>
+      <article>{{ content }}</article>
+      <footer><a href="https://github.com/{{ site.repository }}/blob/main/docs/{{ page.path }}">查看 Markdown 源文件 ↗</a><a href="#">回到顶部 ↑</a></footer>
+    </main>
+    <aside aria-label="本页目录"><strong>本页目录</strong></aside>
+  </div>
+  <script>
+    const toc = document.querySelector('aside');
+    document.querySelectorAll('article h2').forEach((heading, i) => {
+      if (!heading.id) heading.id = 'section-' + (i + 1);
+      const link = document.createElement('a');
+      link.href = '#' + encodeURIComponent(heading.id);
+      link.textContent = heading.textContent;
+      toc.append(link);
+    });
+  </script>
+</body>
+</html>

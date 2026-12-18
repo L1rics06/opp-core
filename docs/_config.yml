@@ -1,0 +1,18 @@
+title: opp-core Wiki
+lang: zh-CN
+baseurl: /opp-core
+repository: L1rics06/opp-core
+titles_from_headings:
+  strip_title: false
+defaults:
+  - scope:
+      path: ""
+    values:
+      layout: default
+navigation:
+  - [index, 快速开始]
+  - [architecture, 架构与接口]
+  - [platform-architecture, 宿主与平台]
+  - [compatibility-matrix, 兼容矩阵]
+  - [migration-progress, 迁移进度]
+  - [playground, Playground 设想]
