@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use crate::domain::AppSettings;
 use crate::error::CommandResult;
 use crate::features::local_analysis::sources::ResolvedSource;
-use crate::infrastructure::platform::{find_in_path, game_process_state};
+use crate::infrastructure::platform::{
+    find_in_path, game_process_state, named_process_state, tosu_process_state,
+};
 
 use super::*;
 
@@ -92,17 +94,19 @@ fn tool_availability(
 }
 
 /// 收集 tosu 能力事实：安装口径与 tosu 状态页一致（Windows 校验配置路径，
-/// Linux 检查系统托管路径及其提权信任链），归属来自 tosu 运行时与平台探测。
+/// Linux 检查系统托管路径及其提权信任链），归属来自 tosu 运行时与平台三态
+/// 探测：tasklist / `/proc` 探测失效时 `state_known` 如实为假，由纯函数给出
+/// `DetectionFailed`，不冒充「未运行」。托管归属（`owned_running`）来自自身
+/// 子进程句柄，`stop` 只会终止该句柄，不受平台探测精度影响。
 fn tosu_facts(core: &crate::Core, settings: &AppSettings) -> TosuFacts {
     let (installed, permission_blocked) = tosu_installation(settings);
+    let state = tosu_process_state();
     TosuFacts {
         installed,
         permission_blocked,
         owned_running: crate::features::tosu::service::is_owned_running(&core.tosu),
-        any_running: crate::features::tosu::process_running(),
-        // 现有平台探测把失败归并为 false，这里据实标注为可信；宿主自备事实
-        // 可携带不可信标记，纯函数会给出 DetectionFailed。
-        state_known: true,
+        any_running: state == ProcessState::Running,
+        state_known: state != ProcessState::Unknown,
     }
 }
 
@@ -127,12 +131,14 @@ fn tosu_installation(_settings: &AppSettings) -> (bool, bool) {
     }
 }
 
-/// 收集 OBS 能力事实：地址按保存时的校验口径做纯解析检查，进程按平台探测。
+/// 收集 OBS 能力事实：地址按保存时的校验口径做纯解析检查，进程按平台三态
+/// 探测（探测失效时 `running` 为假且 `state_known` 如实为假，不冒充「未运行」）。
 fn obs_facts(settings: &AppSettings) -> ObsFacts {
+    let state = obs_process_state();
     ObsFacts {
         url_valid: obs_url_configured(&settings.obs_websocket_url),
-        running: obs_running(),
-        state_known: true,
+        running: state == ProcessState::Running,
+        state_known: state != ProcessState::Unknown,
     }
 }
 
@@ -142,15 +148,32 @@ fn obs_url_configured(value: &str) -> bool {
         .is_ok_and(|parsed| matches!(parsed.scheme(), "ws" | "wss") && parsed.host_str().is_some())
 }
 
+/// OBS 进程三态：Windows 存在两个镜像名（obs64.exe 主程序与旧版 obs.exe），
+/// 任一在运行即 Running；确认都不在运行才 Stopped；任一探测失败即 Unknown。
 #[cfg(windows)]
-fn obs_running() -> bool {
-    crate::infrastructure::platform::named_process_running("obs64.exe", "obs")
-        || crate::infrastructure::platform::named_process_running("obs.exe", "obs")
+fn obs_process_state() -> ProcessState {
+    merge_process_states(&[
+        named_process_state("obs64.exe", "obs"),
+        named_process_state("obs.exe", "obs"),
+    ])
 }
 
 #[cfg(not(windows))]
-fn obs_running() -> bool {
-    crate::infrastructure::platform::obs_process_running()
+fn obs_process_state() -> ProcessState {
+    named_process_state("obs64.exe", "obs")
+}
+
+/// 聚合多次进程探测：任一 `Running` 即 `Running`；全部确认 `Stopped` 才
+/// `Stopped`；存在探测失效时按「可能在运行」保守为 `Unknown`。
+#[cfg(any(windows, test))]
+fn merge_process_states(states: &[ProcessState]) -> ProcessState {
+    if states.contains(&ProcessState::Running) {
+        ProcessState::Running
+    } else if states.contains(&ProcessState::Unknown) {
+        ProcessState::Unknown
+    } else {
+        ProcessState::Stopped
+    }
 }
 
 /// 解析客户端数据源（含用户手动覆盖路径）。
@@ -198,4 +221,37 @@ fn external_tool(configured: Option<&str>, name: &str) -> bool {
 
 fn client_process(client: LocalClient) -> ProcessState {
     game_process_state(&client.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn obs_url_requires_ws_scheme_and_host() {
+        assert!(obs_url_configured("ws://127.0.0.1:4455"));
+        assert!(obs_url_configured(" wss://obs.example.com "));
+        // 非 ws(s) 协议、无主机与非法文本都不视为已配置。
+        assert!(!obs_url_configured("http://127.0.0.1:4455"));
+        assert!(!obs_url_configured("ws://"));
+        assert!(!obs_url_configured(""));
+        assert!(!obs_url_configured("不是地址"));
+    }
+
+    #[test]
+    fn process_state_merge_prefers_running_then_unknown_over_stopped() {
+        assert_eq!(
+            merge_process_states(&[ProcessState::Stopped, ProcessState::Stopped]),
+            ProcessState::Stopped
+        );
+        assert_eq!(
+            merge_process_states(&[ProcessState::Running, ProcessState::Stopped]),
+            ProcessState::Running
+        );
+        // 任一探测失效都不得断言 Stopped。
+        assert_eq!(
+            merge_process_states(&[ProcessState::Stopped, ProcessState::Unknown]),
+            ProcessState::Unknown
+        );
+    }
 }

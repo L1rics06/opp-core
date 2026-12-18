@@ -465,6 +465,17 @@ fn windows_tasklist_state(image_name: &str) -> Option<bool> {
         .map(|output| tasklist_csv_has_image(&String::from_utf8_lossy(&output.stdout), image_name))
 }
 
+/// tasklist 探测结果到进程状态的映射：`None`（tasklist 本身失败）只能按
+/// `Unknown` 处理，不能冒充「未运行」。
+#[cfg(any(windows, test))]
+fn tasklist_process_state(state: Option<bool>) -> ProcessState {
+    match state {
+        Some(true) => ProcessState::Running,
+        Some(false) => ProcessState::Stopped,
+        None => ProcessState::Unknown,
+    }
+}
+
 /// 解析 tasklist CSV 输出：命中行以带引号的完整镜像名开头，无匹配时只有
 /// INFO 提示行。
 #[cfg(any(windows, test))]
@@ -593,18 +604,29 @@ pub fn unix_cmdline_running(needle: &str) -> bool {
     false
 }
 
-/// 跨平台进程检测：Windows 用 tasklist 按 IMAGENAME 查，其他平台按 `/proc` comm 精确匹配。
-pub fn named_process_running(windows_name: &str, unix_name: &str) -> bool {
+/// 跨平台进程探测的三态版本：`Running`／`Stopped` 只在探测本身成功时给出；
+/// `Unknown` 表示探测手段失败（Windows tasklist 执行失败，类 Unix `/proc`
+/// 枚举失效或进程名读不出），此时目标可能正在运行，调用方应保守处理。
+pub fn named_process_state(windows_name: &str, unix_name: &str) -> ProcessState {
     #[cfg(windows)]
     {
         let _ = unix_name;
-        windows_tasklist_running(windows_name)
+        tasklist_process_state(windows_tasklist_state(windows_name))
     }
     #[cfg(not(windows))]
     {
         let _ = windows_name;
-        unix_process_running(unix_name)
+        let name = unix_name.to_ascii_lowercase();
+        linux_game_state_in(Path::new("/proc"), move |comm| comm == name)
     }
+}
+
+/// 跨平台进程检测：Windows 用 tasklist 按 IMAGENAME 查，其他平台按 `/proc` comm 精确匹配。
+///
+/// 旧 bool 接口：只有确认在运行才返回 `true`，探测失败同样按「未运行」处理；
+/// 需要区分「未运行」与「无法判断」时用 [`named_process_state`]。
+pub fn named_process_running(windows_name: &str, unix_name: &str) -> bool {
+    named_process_state(windows_name, unix_name) == ProcessState::Running
 }
 
 /// 提权路径从根到叶都必须由 root 独占写权限。组成员身份不能作为信任依据。
@@ -841,9 +863,81 @@ pub fn unix_process_running(name: &str) -> bool {
     !unix_process_ids(name).is_empty()
 }
 
-/// tosu 的 PID 列表。tosu（Node 运行时）启动后会把进程名改为 `MainThread`
-/// （内核截断后可能是 `node-MainThread`），因此按 comm 为 `tosu`，或 comm 含
-/// `mainthread` 且 cmdline 含 `tosu` 识别（后者排除同样带 tosu 字样的看门狗 bash）。
+/// tosu 进程状态三态（跨平台）：Windows 走 tasklist 的 `tosu.exe` 探测，类 Unix
+/// 与 [`tosu_process_ids`] 同口径识别，但 `/proc` 枚举失败、遍历出错或任一进程
+/// 的 comm/cmdline 读不出时返回 `Unknown` 而不是误报「未运行」；确认无匹配才
+/// `Stopped`。
+pub fn tosu_process_state() -> ProcessState {
+    #[cfg(windows)]
+    {
+        tasklist_process_state(windows_tasklist_state("tosu.exe"))
+    }
+    #[cfg(not(windows))]
+    {
+        tosu_process_state_in(Path::new("/proc"))
+    }
+}
+
+/// tosu 的进程识别：comm 为 `tosu`，或 comm 含 `mainthread` 且 cmdline 含
+/// `tosu`（tosu 的 Node 运行时启动后会把进程名改为 `MainThread`，内核截断后
+/// 可能是 `node-MainThread`；后者排除同样带 tosu 字样的看门狗 bash）。返回
+/// `None` 表示 comm/cmdline 读不出来、无法下结论（目标可能恰在其中）；
+/// NotFound 视为进程恰在扫描间隙退出，按「不是」处理。
+#[cfg(not(windows))]
+fn tosu_process_matches(entry: &fs::DirEntry) -> Option<bool> {
+    let comm = match fs::read_to_string(entry.path().join("comm")) {
+        Ok(comm) => comm.trim().to_ascii_lowercase(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Some(false),
+        Err(_) => return None,
+    };
+    if comm == "tosu" {
+        return Some(true);
+    }
+    if !comm.contains("mainthread") {
+        return Some(false);
+    }
+    match fs::read(entry.path().join("cmdline")) {
+        Ok(bytes) => Some(
+            String::from_utf8_lossy(&bytes)
+                .to_ascii_lowercase()
+                .contains("tosu"),
+        ),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Some(false),
+        Err(_) => None,
+    }
+}
+
+/// 同 [`tosu_process_state`] 的类 Unix 分支，但扫描给定目录（参数化后可用假
+/// 目录做不依赖真实 `/proc` 的单测）。
+#[cfg(not(windows))]
+fn tosu_process_state_in(proc_dir: &Path) -> ProcessState {
+    let mut entries = match fs::read_dir(proc_dir) {
+        Ok(entries) => entries,
+        Err(_) => return ProcessState::Unknown,
+    };
+    loop {
+        let entry = match entries.next() {
+            Some(Ok(entry)) => entry,
+            Some(Err(_)) => return ProcessState::Unknown,
+            None => return ProcessState::Stopped,
+        };
+        if !entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.parse::<u32>().is_ok())
+        {
+            continue;
+        }
+        match tosu_process_matches(&entry) {
+            Some(true) => return ProcessState::Running,
+            Some(false) => continue,
+            None => return ProcessState::Unknown,
+        }
+    }
+}
+
+/// tosu 的 PID 列表。读不到的进程一律跳过；需要区分「无实例」与「探测失效」
+/// 时用 [`tosu_process_state`]。
 #[cfg(not(windows))]
 pub fn tosu_process_ids() -> Vec<u32> {
     let mut pids = Vec::new();
@@ -858,20 +952,7 @@ pub fn tosu_process_ids() -> Vec<u32> {
         else {
             continue;
         };
-        let comm = fs::read_to_string(entry.path().join("comm"))
-            .unwrap_or_default()
-            .trim()
-            .to_ascii_lowercase();
-        let matched = comm == "tosu"
-            || (comm.contains("mainthread")
-                && fs::read(entry.path().join("cmdline"))
-                    .map(|bytes| {
-                        String::from_utf8_lossy(&bytes)
-                            .to_ascii_lowercase()
-                            .contains("tosu")
-                    })
-                    .unwrap_or(false));
-        if matched {
+        if tosu_process_matches(&entry) == Some(true) {
             pids.push(pid);
         }
     }
@@ -1157,6 +1238,14 @@ mod tests {
     }
 
     #[test]
+    fn tasklist_failure_maps_to_unknown_not_stopped() {
+        assert_eq!(tasklist_process_state(Some(true)), ProcessState::Running);
+        assert_eq!(tasklist_process_state(Some(false)), ProcessState::Stopped);
+        // tasklist 本身失败（None）不得冒充「未运行」。
+        assert_eq!(tasklist_process_state(None), ProcessState::Unknown);
+    }
+
+    #[test]
     fn wide_image_name_decodes_up_to_terminator() {
         let mut entry = [0u16; 260];
         for (index, unit) in "OSU!.EXE".encode_utf16().enumerate() {
@@ -1204,6 +1293,67 @@ mod tests {
         // 枚举失败同理。
         assert_eq!(
             linux_game_state_in(&dir.path().join("missing"), |_| true),
+            ProcessState::Unknown
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn tosu_state_scans_fake_proc_dir() {
+        let write_proc = |dir: &Path, name: &str, files: &[(&str, &str)]| {
+            fs::create_dir_all(dir.join(name)).unwrap();
+            for (file, content) in files {
+                fs::write(dir.join(name).join(file), content).unwrap();
+            }
+        };
+
+        // 确认无匹配才 Stopped：其他应用改名后的 mainthread 进程、comm 缺失
+        // （扫描间隙退出）与非数字目录都不构成命中。
+        let dir = tempfile::tempdir().unwrap();
+        write_proc(dir.path(), "7", &[("comm", "systemd\n")]);
+        write_proc(
+            dir.path(),
+            "8",
+            &[
+                ("comm", "node-MainThread\n"),
+                ("cmdline", "node\x00/opt/other/app.js\x00"),
+            ],
+        );
+        write_proc(dir.path(), "9", &[]);
+        write_proc(dir.path(), "self", &[]);
+        assert_eq!(tosu_process_state_in(dir.path()), ProcessState::Stopped);
+
+        // comm 直接是 tosu，或 mainthread 且 cmdline 含 tosu：Running。
+        let dir = tempfile::tempdir().unwrap();
+        write_proc(dir.path(), "10", &[("comm", "tosu\n")]);
+        assert_eq!(tosu_process_state_in(dir.path()), ProcessState::Running);
+        let dir = tempfile::tempdir().unwrap();
+        write_proc(
+            dir.path(),
+            "11",
+            &[
+                ("comm", "node-MainThread\n"),
+                ("cmdline", "node\x00/opt/tosu/index.js\x00"),
+            ],
+        );
+        assert_eq!(tosu_process_state_in(dir.path()), ProcessState::Running);
+
+        // comm 读不出（目录占位）是探测失效，不得报 Stopped。
+        let dir = tempfile::tempdir().unwrap();
+        write_proc(dir.path(), "12", &[("comm", "systemd\n")]);
+        fs::create_dir_all(dir.path().join("13/comm")).unwrap();
+        assert_eq!(tosu_process_state_in(dir.path()), ProcessState::Unknown);
+
+        // mainthread 进程的 cmdline 读不出同理：无法排除目标。
+        let dir = tempfile::tempdir().unwrap();
+        write_proc(dir.path(), "14", &[("comm", "node-MainThread\n")]);
+        fs::create_dir_all(dir.path().join("14/cmdline")).unwrap();
+        assert_eq!(tosu_process_state_in(dir.path()), ProcessState::Unknown);
+
+        // 枚举失败同理。
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            tosu_process_state_in(&dir.path().join("missing")),
             ProcessState::Unknown
         );
     }
