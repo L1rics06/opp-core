@@ -193,11 +193,31 @@ fn validate_preferences(input: &DanserRenderPreferences) -> CommandResult<()> {
     Ok(())
 }
 
+/// 回放路径也可能来自另一平台的队列。只对输出名称和配置做词法拆分，
+/// 实际读文件仍使用经过宿主平台校验的完整路径。
+fn replay_path_parts(path: &str) -> (&str, &str) {
+    let drive =
+        matches!(path.as_bytes(), [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic());
+    let windows = drive || path.starts_with(r"\\");
+    let separator = if windows {
+        path.rfind(['/', '\\'])
+    } else {
+        path.rfind('/')
+    };
+    let Some(index) = separator else {
+        return (".", path);
+    };
+    let parent_end = if index == 0 || (drive && index == 2) {
+        index + 1
+    } else {
+        index
+    };
+    (&path[..parent_end], &path[index + 1..])
+}
+
 fn safe_stem(path: &str) -> String {
-    let original = Path::new(path)
-        .file_stem()
-        .and_then(|value| value.to_str())
-        .unwrap_or("replay");
+    let (_, name) = replay_path_parts(path);
+    let original = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
     let value: String = original
         .chars()
         .map(|character| {
@@ -259,8 +279,7 @@ fn merge_json(target: &mut serde_json::Value, patch: serde_json::Value) {
 /// 回放目录、录制参数，以及按编码器选择的质量键（CQ/Quality/CRF）。
 /// 用户的 `settings_patch` 最后合并，可覆盖以上任意字段。
 fn runtime_settings_patch(task: &DanserTask) -> CommandResult<String> {
-    let replay = Path::new(&task.replay_path);
-    let replay_directory = replay.parent().unwrap_or(Path::new("."));
+    let (replay_directory, _) = replay_path_parts(&task.replay_path);
     let (songs, skins) = match &task.lazer_stage {
         Some(stage) => (stage.songs_dir.clone(), stage.skins_root.clone()),
         None => task

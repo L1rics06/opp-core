@@ -258,3 +258,22 @@ fn external_replay_uses_configured_directories_instead_of_its_parent() {
     assert_eq!(patch["General"]["OsuSkinsDir"], "/osu/Skins");
     assert_eq!(patch["General"]["OsuReplaysDir"], "/downloads");
 }
+
+#[test]
+fn replay_path_parts_preserve_foreign_separators_and_roots() {
+    assert_eq!(
+        replay_path_parts("/home/a/回放.osr"),
+        ("/home/a", "回放.osr")
+    );
+    assert_eq!(
+        replay_path_parts(r"D:\osu!\Replays\play.osr"),
+        (r"D:\osu!\Replays", "play.osr")
+    );
+    assert_eq!(
+        replay_path_parts(r"\\host\share\play.osr"),
+        (r"\\host\share", "play.osr")
+    );
+    assert_eq!(replay_path_parts(r"D:\a.osr"), (r"D:\", "a.osr"));
+    assert_eq!(replay_path_parts("/a.osr"), ("/", "a.osr"));
+    assert_eq!(safe_stem("/home/user/Replay Files/a:b?.osr"), "a_b");
+}
