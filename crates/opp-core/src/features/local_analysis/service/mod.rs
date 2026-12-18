@@ -5,6 +5,9 @@ mod music;
 mod query;
 mod stage;
 
+#[cfg(test)]
+mod lazer_acceptance;
+
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fs,

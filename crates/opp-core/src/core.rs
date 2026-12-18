@@ -26,6 +26,8 @@ pub struct Core {
     pub local_analysis: std::sync::Arc<crate::features::local_analysis::LocalAnalysisService>,
     /// 本地成绩只读目录。
     pub local_scores: crate::features::local_scores::LocalScoreService,
+    /// 相似谱面数据集缓存运行时。
+    pub similarity: std::sync::Arc<crate::features::similarity::SimilarityRuntime>,
 }
 
 impl Core {
@@ -57,6 +59,9 @@ impl Core {
             providers: crate::features::online_beatmaps::providers::ProviderRegistry::new()?,
             local_analysis,
             local_scores: crate::features::local_scores::LocalScoreService::default(),
+            similarity: std::sync::Arc::new(
+                crate::features::similarity::SimilarityRuntime::default(),
+            ),
         })
     }
 }

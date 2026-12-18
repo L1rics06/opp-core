@@ -24,3 +24,5 @@ pub mod online_beatmaps;
 pub mod osekai;
 // 聊天翻译：多提供方文本翻译（Google 免费端点/腾讯云/百度/OpenAI 兼容 LLM）。
 pub mod translation;
+// 相似谱面数据集加载、查询与推荐。
+pub mod similarity;
