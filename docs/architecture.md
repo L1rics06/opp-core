@@ -91,8 +91,18 @@ opp-core capabilities
 | 方法与路径 | 请求体 | 响应 |
 |---|---|---|
 | `GET /v1/settings` | — | `AppSettings` |
+| `PUT /v1/settings` | `AppSettings` | `AppSettings` |
 | `POST /v1/settings/onboarding` | `{"version": <u32>}` | `AppSettings` |
 | `POST /v1/settings/onboarding/{page_id}` | `{"version": <u32>}` | `AppSettings` |
+| `GET /v1/account` | — | `AuthStatus` |
+| `POST /v1/account/oauth` | — | `PendingOAuth`（登录结果经 `oauth-result` 事件推送） |
+| `DELETE /v1/account/oauth` | — | `null` |
+| `PUT /v1/account/credentials` | `{"client_id": "...", "client_secret": "..."}` | `SavedCredentials` |
+| `POST /v1/account/disconnect` | `{"revoke": false}`（`revoke` 可选，默认 `false`） | `DisconnectResult` |
+| `GET /v1/account/profile?ruleset=osu&force_refresh=false` | — | `Cached<OwnProfile>` |
+| `GET /v1/account/scores?ruleset=osu&category=best&offset=0&limit=50&force_refresh=false` | — | `Cached<Vec<Score>>` |
+| `DELETE /v1/account/cache` | — | `null` |
+| `POST /v1/account/avatar` | `{"user_id": 1, "avatar_url": "..."}` | `String` 或 `null` |
 | `GET /v1/capabilities` | — | `Capabilities` |
 | `GET /v1/osekai/medals` | — | `Value`（Osekai 原始 JSON） |
 | `GET /v1/osekai/medals/{medal_id}` | — | `Value`（Osekai 原始 JSON） |
