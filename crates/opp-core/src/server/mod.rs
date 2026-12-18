@@ -59,6 +59,7 @@ impl Server {
     pub fn router(&self) -> Router {
         let mut api = Router::new()
             .route("/capabilities", get(system::capabilities))
+            .route("/feature-availability", get(system::feature_availability))
             .route("/account", get(account::get_auth_status))
             .route(
                 "/account/oauth",
