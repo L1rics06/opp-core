@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::domain::AppSettings;
 use crate::error::CommandResult;
 use crate::features::local_analysis::sources::ResolvedSource;
 use crate::infrastructure::platform::{find_in_path, game_process_state};
@@ -13,13 +14,17 @@ use super::*;
 /// 探测当前环境并评估 `feature` 对 `client` 的可用性。
 ///
 /// 只探测该功能判定真正需要的事实：客户端不匹配或功能未迁移时直接由
-/// `evaluate` 给出 `Unsupported`，不触发文件系统与进程探测。`Err` 仅来自
-/// 本地数据源解析失败；环境不满足时以状态（而非错误）表达。
+/// `evaluate` 给出 `Unsupported`，不触发文件系统与进程探测。tosu / OBS 工具域
+/// 条目不依赖客户端，由 [`tool_availability`] 提前处理。`Err` 仅来自本地数据
+/// 源解析失败；环境不满足时以状态（而非错误）表达。
 pub fn feature_availability(
     core: &crate::Core,
     client: LocalClient,
     feature: FeatureId,
 ) -> CommandResult<FeatureAvailability> {
+    if let Some(report) = tool_availability(core, feature)? {
+        return Ok(report);
+    }
     let mut facts = Facts {
         windows: cfg!(windows),
         client,
@@ -38,8 +43,14 @@ pub fn feature_availability(
             LocalClient::Lazer => facts.launchable = is_launchable(core, client)?,
         },
         FeatureId::LocalRead => facts.readable = is_readable(core, client)?,
-        // 收藏写回尚未迁移到核心库；文件关联与显示伽马只取决于平台。
-        FeatureId::CollectionWrite | FeatureId::FileAssociation | FeatureId::DisplayGamma => {}
+        // 收藏写回尚未迁移到核心库；文件关联与显示伽马只取决于平台；工具域
+        // 条目已在 tool_availability 中返回。
+        FeatureId::CollectionWrite
+        | FeatureId::FileAssociation
+        | FeatureId::DisplayGamma
+        | FeatureId::TosuStart
+        | FeatureId::TosuStop
+        | FeatureId::ObsConnect => {}
         FeatureId::LazerDedupe => {
             if client == LocalClient::Lazer {
                 facts.writable = is_writable(core, client)?;
@@ -57,9 +68,89 @@ pub fn feature_availability(
         FeatureId::DanserRender => {
             let settings = core.store.settings_snapshot()?;
             facts.danser = external_tool(settings.danser_executable_path.as_deref(), "danser");
+            facts.ffmpeg = external_tool(settings.ffmpeg_executable_path.as_deref(), "ffmpeg");
         }
     }
     Ok(evaluate(feature, &facts))
+}
+
+/// 工具域（tosu / OBS）能力判定：只读取设置快照、tosu 运行时归属与平台进程
+/// 探测，不启动进程、不联网、不读取凭据、不改变任何状态。返回 `None` 表示
+/// `feature` 属于客户端域，继续走 [`Facts`] 探测。
+fn tool_availability(
+    core: &crate::Core,
+    feature: FeatureId,
+) -> CommandResult<Option<FeatureAvailability>> {
+    let settings = core.store.settings_snapshot()?;
+    let report = match feature {
+        FeatureId::TosuStart => Some(evaluate_tosu_start(&tosu_facts(core, &settings))),
+        FeatureId::TosuStop => Some(evaluate_tosu_stop(&tosu_facts(core, &settings))),
+        FeatureId::ObsConnect => Some(evaluate_obs_connect(&obs_facts(&settings))),
+        _ => None,
+    };
+    Ok(report)
+}
+
+/// 收集 tosu 能力事实：安装口径与 tosu 状态页一致（Windows 校验配置路径，
+/// Linux 检查系统托管路径及其提权信任链），归属来自 tosu 运行时与平台探测。
+fn tosu_facts(core: &crate::Core, settings: &AppSettings) -> TosuFacts {
+    let (installed, permission_blocked) = tosu_installation(settings);
+    TosuFacts {
+        installed,
+        permission_blocked,
+        owned_running: crate::features::tosu::service::is_owned_running(&core.tosu),
+        any_running: crate::features::tosu::process_running(),
+        // 现有平台探测把失败归并为 false，这里据实标注为可信；宿主自备事实
+        // 可携带不可信标记，纯函数会给出 DetectionFailed。
+        state_known: true,
+    }
+}
+
+/// 安装状态与权限阻止标记；二者互斥（受信任即视为已安装）。
+#[cfg(windows)]
+fn tosu_installation(settings: &AppSettings) -> (bool, bool) {
+    let installed = settings
+        .tosu_executable_path
+        .as_deref()
+        .is_some_and(|path| {
+            crate::features::tosu::service::validate_executable(Path::new(path)).is_ok()
+        });
+    (installed, false)
+}
+
+#[cfg(not(windows))]
+fn tosu_installation(_settings: &AppSettings) -> (bool, bool) {
+    match crate::features::tosu::service::managed_tosu_path() {
+        Ok(_) => (true, false),
+        // 路径存在但提权信任链校验失败是权限问题，区别于未安装。
+        Err(error) => (false, error.code == "TOSU_ELEVATION_ENV_INVALID"),
+    }
+}
+
+/// 收集 OBS 能力事实：地址按保存时的校验口径做纯解析检查，进程按平台探测。
+fn obs_facts(settings: &AppSettings) -> ObsFacts {
+    ObsFacts {
+        url_valid: obs_url_configured(&settings.obs_websocket_url),
+        running: obs_running(),
+        state_known: true,
+    }
+}
+
+/// 与 `obs::valid_url` 同口径的纯检查：仅接受带主机的 ws:// 或 wss:// 地址。
+fn obs_url_configured(value: &str) -> bool {
+    url::Url::parse(value.trim())
+        .is_ok_and(|parsed| matches!(parsed.scheme(), "ws" | "wss") && parsed.host_str().is_some())
+}
+
+#[cfg(windows)]
+fn obs_running() -> bool {
+    crate::infrastructure::platform::named_process_running("obs64.exe", "obs")
+        || crate::infrastructure::platform::named_process_running("obs.exe", "obs")
+}
+
+#[cfg(not(windows))]
+fn obs_running() -> bool {
+    crate::infrastructure::platform::obs_process_running()
 }
 
 /// 解析客户端数据源（含用户手动覆盖路径）。
