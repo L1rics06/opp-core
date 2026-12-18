@@ -494,7 +494,7 @@ pub fn start(runtime: Arc<TosuRuntime>, settings: &AppSettings) -> CommandResult
         spawn_elevated_tosu(&runtime)?;
         start_lyrics_if_configured(runtime.clone(), settings);
         ensure_live_connection(runtime, settings.tosu_api_base_url.clone());
-        return Ok(());
+        Ok(())
     }
     #[cfg(windows)]
     {
