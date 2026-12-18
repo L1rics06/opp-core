@@ -16,6 +16,9 @@ jobs:
       fail-fast: false
       matrix:
         platform: [windows-latest, ubuntu-22.04]
+    env:
+      CLIPPY: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      TEST: cargo test --workspace --all-features
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -25,7 +28,40 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev
       - name: Format
         run: cargo fmt --all -- --check
+      # On Linux the output is kept in a file so the last step can repeat the
+      # failures as annotations, which are readable without repository access.
       - name: Clippy
-        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+        if: runner.os != 'Linux'
+        run: ${{ env.CLIPPY }}
+      - name: Clippy
+        if: runner.os == 'Linux'
+        shell: bash
+        run: set -o pipefail; ${{ env.CLIPPY }} 2>&1 | tee clippy-output.txt
       - name: Test
-        run: cargo test --workspace --all-features
+        if: runner.os != 'Linux'
+        run: ${{ env.TEST }}
+      - name: Test
+        if: runner.os == 'Linux'
+        shell: bash
+        run: set -o pipefail; ${{ env.TEST }} 2>&1 | tee test-output.txt
+      - name: Report failures as annotations
+        if: failure() && runner.os == 'Linux'
+        shell: bash
+        run: |
+          report() {
+            awk -v title="$2" '
+              /^---- .* stdout ----$/ { name = $2; next }
+              name != "" && /panicked at / {
+                loc = $0; sub(/^.*panicked at /, "", loc)
+                getline message; gsub(/\r/, "", message)
+                print "::error title=" title "::" name " %0A " loc " %0A " message
+                name = ""
+              }
+              /^error(\[[A-Z0-9]+\])?: / {
+                first = $0; getline second; gsub(/\r/, "", second)
+                print "::error title=" title "::" first " %0A " second
+              }
+            ' "$1" | head -n 10
+          }
+          report clippy-output.txt clippy
+          report test-output.txt test
