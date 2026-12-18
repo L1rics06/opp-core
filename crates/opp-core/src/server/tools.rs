@@ -10,6 +10,7 @@ use crate::Core;
 use crate::tools;
 use crate::tools::mania_lanes::ManiaLaneChart;
 use crate::tools::models::ManiaConversionResult;
+use crate::tools::pp_calc::{BeatmapCalculationRequest, BeatmapCalculationResult};
 
 use super::{ApiError, ApiJson};
 
@@ -62,13 +63,23 @@ pub async fn reduce_mania_lanes(
     ))
 }
 
+/// 在线下载谱面并计算指定 Mod 与成绩假设下的星数、PP 与满分 PP。
+pub async fn calculate_beatmap_pp(
+    State(core): State<Arc<Core>>,
+    ApiJson(request): ApiJson<BeatmapCalculationRequest>,
+) -> Result<Json<BeatmapCalculationResult>, ApiError> {
+    Ok(Json(
+        tools::pp_calc::calculate_beatmap_pp(&core, request).await?,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use axum::http::{Method, StatusCode};
 
     use crate::server::test_support::{json_request, response_json, test_router};
 
-    // 快乐路径需要真实的 .mcz / .osu 谱面文件，不做文件级测试。
+    // 快乐路径需要真实的 .mcz / .osu 谱面文件或在线下载，不做文件级与联网测试。
 
     #[tokio::test]
     async fn empty_paths_are_rejected_without_conversion() {
@@ -128,6 +139,23 @@ mod tests {
             "{not json",
         )
         .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(response_json(response).await["code"], "INVALID_ARGS");
+    }
+
+    // PP 计算快乐路径要下载 .osu 文件，只校验请求体：缺少必填字段同样报 INVALID_ARGS。
+    #[tokio::test]
+    async fn pp_empty_body_is_invalid_args() {
+        let (router, _dir) = test_router();
+        let response = json_request(&router, Method::POST, "/v1/tools/pp", "{}").await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(response_json(response).await["code"], "INVALID_ARGS");
+    }
+
+    #[tokio::test]
+    async fn pp_invalid_json_body_is_invalid_args() {
+        let (router, _dir) = test_router();
+        let response = json_request(&router, Method::POST, "/v1/tools/pp", "{not json").await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         assert_eq!(response_json(response).await["code"], "INVALID_ARGS");
     }

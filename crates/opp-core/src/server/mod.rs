@@ -13,6 +13,7 @@ mod otd;
 mod params;
 mod playlists;
 mod settings;
+mod similarity;
 mod system;
 mod tools;
 mod translation;
@@ -80,6 +81,7 @@ impl Server {
                 post(tools::inspect_mania_lanes),
             )
             .route("/tools/mania/lanes/reduce", post(tools::reduce_mania_lanes))
+            .route("/tools/pp", post(tools::calculate_beatmap_pp))
             .route("/otd", get(otd::get_status))
             .route("/otd/executable", put(otd::set_executable))
             .route("/otd/start", post(otd::start))
@@ -163,6 +165,13 @@ impl Server {
                 post(local_library::replace_skin_asset),
             )
             .route("/library/skins/export", post(local_library::export_skin))
+            .route(
+                "/similarity/index_status",
+                get(similarity::get_index_status),
+            )
+            .route("/similarity/index", put(similarity::configure_index))
+            .route("/similarity/query", post(similarity::query))
+            .route("/similarity/recommend", post(similarity::recommend))
             .route("/events", get(events::events_ws));
         if let Some(token) = &self.token {
             api = api.route_layer(middleware::from_fn_with_state(

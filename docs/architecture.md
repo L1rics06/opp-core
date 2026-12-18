@@ -141,6 +141,11 @@ opp-core capabilities
 | `POST /v1/library/skins/asset` | `{"client": "stable", "skin_resource_id": "...", "asset_resource_id": "..."}` | `LocalSkinAssetPayload` |
 | `POST /v1/library/skins/asset/replace` | `{"client": "stable", "skin_resource_id": "...", "asset_resource_id": "...", "replacement_path": "...", "save_as_new": false}`（`new_skin_name` 可选） | `null` |
 | `POST /v1/library/skins/export` | `{"client": "stable", "skin_resource_id": "...", "out_dir": "..."}` | `String` |
+| `GET /v1/similarity/index_status?ruleset=osu` | — | `SimilarityIndexStatus` |
+| `PUT /v1/similarity/index` | `{"ruleset": "osu", "directory": "..."}`（`directory` 可选，`null` 表示清除） | `SimilarityIndexStatus` |
+| `POST /v1/similarity/query` | `SimilarityQueryRequest` | `SimilarityQueryResponse` |
+| `POST /v1/similarity/recommend` | `SimilarityRecommendationRequest` | `SimilarityRecommendationResponse` |
+| `POST /v1/tools/pp` | `BeatmapCalculationRequest` | `BeatmapCalculationResult` |
 
 ## 6. 质量门禁
 
