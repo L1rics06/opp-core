@@ -148,6 +148,22 @@ fn open_inner(
         }
         false
     };
+    if !created {
+        // SQLite falls back to read-only when READ_WRITE fails, and reading a WAL database
+        // then creates the -wal/-shm sidecars with the database file's read-only mode. On
+        // Linux they stay unwritable after the permissions are fixed, so reject up front.
+        let writable = fs::OpenOptions::new().write(true).open(&path);
+        if writable
+            .as_ref()
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied)
+        {
+            let _ = fs_io("check_writable", &path, writable);
+            return Err(CommandError::new(
+                "DATABASE_READ_ONLY",
+                "数据库或保存目录不可写，请检查权限",
+            ));
+        }
+    }
     let result = (|| {
         let mut connection = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)
             .map_err(sql_error)?;

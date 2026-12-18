@@ -245,12 +245,12 @@ fn path_errors_are_retryable_and_readonly_library_is_not_reported_ready() {
     let mut readonly = original.clone();
     readonly.set_readonly(true);
     fs::set_permissions(&library, readonly).unwrap();
+    // Permission bits do not constrain root on Linux.
+    let enforced = fs::OpenOptions::new().write(true).open(&library).is_err();
     let status = service.retry().unwrap();
-    // Directory/file permission bits do not constrain root on Linux.
-    #[cfg(windows)]
-    assert_eq!(status.phase, DatabasePhase::Error);
-    #[cfg(not(windows))]
-    let _ = status;
+    if enforced {
+        assert_eq!(status.phase, DatabasePhase::Error, "{status:?}");
+    }
     service.shutdown();
     fs::set_permissions(&library, original).unwrap();
     let status = service.retry().unwrap();
