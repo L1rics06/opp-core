@@ -107,6 +107,16 @@ opp-core capabilities
 | `POST /v1/otd/start` | — | `null` |
 | `POST /v1/otd/stop` | — | `null` |
 | `POST /v1/otd/backup` | `{"destination_dir": "..."}` | `String` |
+| `GET /v1/tosu` | — | `TosuStatus` |
+| `GET /v1/tosu/logs` | — | `Vec<TosuLogEntry>` |
+| `PUT /v1/tosu/executable` | `{"path": "..."}` | `TosuStatus` |
+| `PUT /v1/tosu/lyrics_executable` | `{"path": "..."}` | `TosuStatus` |
+| `POST /v1/tosu/start` | — | `null` |
+| `POST /v1/tosu/stop` | — | `null` |
+| `GET /v1/obs` | — | `ObsStatus` |
+| `PUT /v1/obs/connection` | `{"websocket_url": "...", "password": "...", "selected_scene": "..."}`（`password`、`selected_scene` 可选） | `ObsStatus` |
+| `GET /v1/obs/scenes` | — | `Vec<String>` |
+| `POST /v1/obs/refresh` | — | `ObsRefreshResult` |
 | `POST /v1/translation/texts` | `{"texts": ["..."], "target_lang": "..."}`（`target_lang` 可选） | `Vec<TranslationOutcome>` |
 | `PUT /v1/translation/credential` | `{"credential": "..."}`（`null` 表示清除） | `null` |
 | `POST /v1/translation/test` | — | `TranslationTestResult` |

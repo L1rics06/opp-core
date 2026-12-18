@@ -18,8 +18,12 @@ pub mod local_scores;
 pub mod music_playlists;
 // 网易云歌单拉取与曲目解析。
 pub mod netease_playlist;
+// OBS WebSocket 场景联动。
+pub mod obs;
 // OpenTabletDriver（OTD）进程与配置管理。
 pub mod tablet_driver;
+// tosu 进程管理与 API 数据读取。
+pub mod tosu;
 // 在线谱面搜索与多镜像下载。
 pub mod online_beatmaps;
 // Osekai 奖章数据查询。
