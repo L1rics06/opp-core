@@ -2,6 +2,8 @@
 
 // OAuth 登录、凭据存储与账号资料/成绩查询。
 pub mod account;
+// 曲包导入：校验 .osz 并解压进 stable 的 Songs 目录。
+pub mod beatmap_import;
 // 应用设置的读取与引导完成标记。
 pub mod settings;
 // 社区联机房间与赛事查询。
@@ -26,3 +28,7 @@ pub mod osekai;
 pub mod translation;
 // 相似谱面数据集加载、查询与推荐。
 pub mod similarity;
+// 皮肤工坊：皮肤组件合并与原子写入。
+pub mod skin_workshop;
+// 训练谱面生成。
+pub mod trainer;

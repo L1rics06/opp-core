@@ -28,6 +28,8 @@ pub struct Core {
     pub local_scores: crate::features::local_scores::LocalScoreService,
     /// 相似谱面数据集缓存运行时。
     pub similarity: std::sync::Arc<crate::features::similarity::SimilarityRuntime>,
+    /// 皮肤工坊：OSK 导入、组件替换、预设迁移与原子发布。
+    pub skin_workshop: std::sync::Arc<crate::features::skin_workshop::SkinWorkshopService>,
 }
 
 impl Core {
@@ -42,6 +44,11 @@ impl Core {
             crate::features::local_analysis::LocalAnalysisService::new(data_dir)?,
         );
         local_analysis.attach_database(std::sync::Arc::clone(&local_database))?;
+        let skin_workshop =
+            std::sync::Arc::new(crate::features::skin_workshop::SkinWorkshopService::new(
+                data_dir,
+                std::sync::Arc::clone(&local_analysis),
+            )?);
         local_analysis.set_thumbnail_cache_limit_mb(store.settings_snapshot()?.cache_limit_mb)?;
         Ok(Self {
             data_dir: data_dir.to_path_buf(),
@@ -62,6 +69,7 @@ impl Core {
             similarity: std::sync::Arc::new(
                 crate::features::similarity::SimilarityRuntime::default(),
             ),
+            skin_workshop,
         })
     }
 }
