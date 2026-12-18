@@ -198,8 +198,19 @@ fn atomic_replace(temporary: &Path, target: &Path) -> std::io::Result<()> {
 
 /// 探测 stable 安装：取手动路径或平台候选位置（注册表 / 常见目录），
 /// 允许直接选中 `Songs` 目录并向上回退到安装根，最后校验 `osu!.exe`
-/// 或 `Songs` 的存在。
+/// 或 `Songs` 的存在；带 lazer 布局标记的目录一律不认。
 fn resolve_stable(configured_path: Option<&Path>) -> ResolvedSource {
+    resolve_stable_with_candidates(
+        configured_path,
+        crate::infrastructure::platform::stable_install_candidates(),
+    )
+}
+
+/// 同 `resolve_stable`，候选位置由调用方注入以便测试。
+fn resolve_stable_with_candidates(
+    configured_path: Option<&Path>,
+    candidates: Vec<PathBuf>,
+) -> ResolvedSource {
     // Stable 的 Songs 目录可在配置中改名或改为相对路径，不能假设固定位置。
     let mode = if configured_path.is_some() {
         SourceMode::Override
@@ -207,9 +218,11 @@ fn resolve_stable(configured_path: Option<&Path>) -> ResolvedSource {
         SourceMode::Auto
     };
     let detected = configured_path.map(Path::to_path_buf).or_else(|| {
-        crate::infrastructure::platform::stable_install_candidates()
+        // lazer 安装目录（注册表项同为 "osu!"，%LOCALAPPDATA%/osu! 也是
+        // stable 默认位置）不能作为 stable 候选，否则会误判。
+        candidates
             .into_iter()
-            .find(|path| path.exists())
+            .find(|path| path.exists() && !looks_like_lazer_install(path))
     });
     let configured_path = configured_path.map(display_path);
     let mut errors = Vec::new();
@@ -240,20 +253,27 @@ fn resolve_stable(configured_path: Option<&Path>) -> ResolvedSource {
     let mut skin_root = None;
     let mut version = None;
     if let Some(root) = install_root.as_deref() {
-        let has_client = root.join("osu!.exe").is_file() || root.join("Songs").is_dir();
-        if !has_client {
-            errors.push("该目录不包含 osu!.exe 或 Songs，无法识别为 stable".into());
+        // lazer 安装目录同样包含 osu!.exe，仅凭它无法证明这是 stable。
+        if looks_like_lazer_install(root) {
+            errors.push(
+                "该目录包含 lazer 布局标记（current/ 或 sq.version），无法识别为 stable".into(),
+            );
         } else {
-            beatmap_root = resolve_stable_beatmap_directory(root);
-            if beatmap_root.as_ref().is_none_or(|path| !path.is_dir()) {
-                errors.push("未找到有效的 stable 谱面目录".into());
-                beatmap_root = None;
+            let has_client = root.join("osu!.exe").is_file() || root.join("Songs").is_dir();
+            if !has_client {
+                errors.push("该目录不包含 osu!.exe 或 Songs，无法识别为 stable".into());
+            } else {
+                beatmap_root = resolve_stable_beatmap_directory(root);
+                if beatmap_root.as_ref().is_none_or(|path| !path.is_dir()) {
+                    errors.push("未找到有效的 stable 谱面目录".into());
+                    beatmap_root = None;
+                }
+                let skins = root.join("Skins");
+                if skins.is_dir() {
+                    skin_root = Some(skins);
+                }
+                version = read_stable_version(root);
             }
-            let skins = root.join("Skins");
-            if skins.is_dir() {
-                skin_root = Some(skins);
-            }
-            version = read_stable_version(root);
         }
     }
 
@@ -292,22 +312,41 @@ fn resolve_lazer_with_ini(
     configured_path: Option<&Path>,
     ini_data_root: Option<PathBuf>,
 ) -> ResolvedSource {
+    resolve_lazer_with_candidates(
+        configured_path,
+        ini_data_root,
+        crate::infrastructure::platform::lazer_install_candidates(),
+    )
+}
+
+/// 同 `resolve_lazer`，数据根与安装候选由调用方注入以便测试。
+fn resolve_lazer_with_candidates(
+    configured_path: Option<&Path>,
+    ini_data_root: Option<PathBuf>,
+    install_candidates: Vec<PathBuf>,
+) -> ResolvedSource {
     // lazer 的数据根目录与安装目录不同；优先识别含 client.realm 的数据根目录。
     let mode = if configured_path.is_some() {
         SourceMode::Override
     } else {
         SourceMode::Auto
     };
-    let registry_install = crate::infrastructure::platform::lazer_install_candidates()
+    let registry_install = install_candidates
         .into_iter()
         .find(|path| looks_like_lazer_install(path));
     let configured_path_string = configured_path.map(display_path);
+    // 手动选中安装根（含直接选中 `current/` 子目录）时沿用该安装根，
+    // 数据根仍走自动检测；仅凭 osu!.exe 的 stable 目录不会被认作安装根。
+    let configured_install = configured_path
+        .map(effective_lazer_install_root)
+        .filter(|path| looks_like_lazer_install(path))
+        .map(Path::to_path_buf);
 
     let (install_root, data_candidate) = match configured_path {
         Some(path) if is_lazer_data_root(path) => {
             (registry_install.clone(), Some(path.to_path_buf()))
         }
-        Some(path) if looks_like_lazer_install(path) => (Some(path.to_path_buf()), ini_data_root),
+        Some(_) if configured_install.is_some() => (configured_install, ini_data_root),
         Some(path) => (registry_install.clone(), Some(path.to_path_buf())),
         None => (registry_install.clone(), ini_data_root),
     };
@@ -352,6 +391,66 @@ fn resolve_lazer_with_ini(
         skin_root: None,
         repository_root,
     }
+}
+
+/// 解析用于启动客户端的可执行文件，统一自动与手动两种来源：`root` 传自动
+/// 探测或手动选择的安装根，`None` 时回退平台自动探测。Windows 按 OPP
+/// `d12ba82` 在安装根内定位 `osu!.exe`，对安装根与 `current/` 依次校验：只有
+/// `osu!.exe` 与任一 lazer 标记同目录的目录才能启动 lazer，无标记 exe 不因
+/// `current/` 存在或父目录 `sq.version` 被启动；stable 目录不得带 lazer 布局
+/// 标记。类 Unix 改用 `PATH` 中的系统命令（stable → `osu-wine`，lazer →
+/// `osu-lazer`），安装根不参与。
+pub fn launch_path(client: LocalClient, root: Option<&Path>) -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        let root = match root {
+            Some(path) => path.to_path_buf(),
+            None => auto_client_install_root(client)?,
+        };
+        windows_client_executable(client, &root)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = root;
+        crate::infrastructure::platform::game_command(&client.to_string())
+            .and_then(crate::infrastructure::platform::find_in_path)
+    }
+}
+
+/// Windows：在安装根内定位可执行文件并校验目录身份，身份不符时返回 `None`。
+#[cfg(windows)]
+fn windows_client_executable(client: LocalClient, root: &Path) -> Option<PathBuf> {
+    let root = effective_lazer_install_root(root);
+    match client {
+        LocalClient::Stable => {
+            let executable = root.join("osu!.exe");
+            (executable.is_file() && !looks_like_lazer_install(root)).then_some(executable)
+        }
+        LocalClient::Lazer => {
+            if !looks_like_lazer_install(root) {
+                return None;
+            }
+            let executable = root.join("osu!.exe");
+            if executable.is_file() {
+                return Some(executable);
+            }
+            let current = root.join("current").join("osu!.exe");
+            current.is_file().then_some(current)
+        }
+    }
+}
+
+/// Windows：自动探测时的安装根候选，按客户端身份标记过滤。
+#[cfg(windows)]
+fn auto_client_install_root(client: LocalClient) -> Option<PathBuf> {
+    let candidates = match client {
+        LocalClient::Stable => crate::infrastructure::platform::stable_install_candidates(),
+        LocalClient::Lazer => crate::infrastructure::platform::lazer_install_candidates(),
+    };
+    candidates.into_iter().find(|path| match client {
+        LocalClient::Stable => path.join("osu!.exe").is_file() && !looks_like_lazer_install(path),
+        LocalClient::Lazer => looks_like_lazer_install(path),
+    })
 }
 
 /// 解析 stable 谱面目录：优先取 `BeatmapDirectory` 配置（相对路径按安装根
@@ -414,14 +513,30 @@ fn is_lazer_data_root(path: &Path) -> bool {
     path.join("client.realm").is_file() && path.join("files").is_dir()
 }
 
-/// 判定目录是否为 lazer 安装目录（安装器布局或自更新布局均可）。
+/// 判定目录是否为 lazer 安装目录（安装器布局或 `current/` 自更新布局）。
+/// 仅凭 `osu!.exe` 不再认定：stable 安装目录同样包含该文件，必须看到
+/// `sq.version` 或 `current/` 布局等 lazer 自身标记。
 fn looks_like_lazer_install(path: &Path) -> bool {
-    // Windows 安装器把 osu!.exe 直接放在安装目录；带 current/ 子目录的是
-    // 自更新布局，两者都认。
-    path.join("osu!.exe").is_file()
-        || (path.join("current").is_dir()
-            && (path.join("current").join("osu!.exe").is_file()
-                || path.join("current").join("sq.version").is_file()))
+    let current = path.join("current");
+    let current_marked = current.is_dir()
+        && (current.join("osu!.exe").is_file() || current.join("sq.version").is_file());
+    path.join("sq.version").is_file()
+        || current_marked
+        || (path.join("osu!.exe").is_file() && current.is_dir())
+}
+
+/// 手动选中 `current/` 子目录时回退到其安装根目录再校验与定位。
+fn effective_lazer_install_root(path: &Path) -> &Path {
+    if path
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("current"))
+    {
+        let parent = path.parent().unwrap_or(path);
+        if looks_like_lazer_install(parent) {
+            return parent;
+        }
+    }
+    path
 }
 
 /// 从 `sq.version` 文件的 `<version>` 标签中提取 lazer 版本号。
@@ -449,6 +564,14 @@ fn display_path(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// lazer 安装目录布局变体，供测试构造不同标记组合。
+    enum LazerLayout {
+        Installer,
+        Current,
+        CurrentVersionOnly,
+        BareExecutable,
+    }
 
     /// 安装根与其 `current/` 子目录都能读到 lazer 版本号。
     #[test]
@@ -583,6 +706,204 @@ mod tests {
                 source.status.valid,
                 "{}",
                 source.status.validation_errors.join("; ")
+            );
+        }
+    }
+
+    /// 写出一个带 lazer 布局标记（`current/`、`sq.version`）的目录。
+    fn write_lazer_install(directory: &Path, layout: LazerLayout) {
+        match layout {
+            LazerLayout::Installer => {
+                fs::write(directory.join("osu!.exe"), []).expect("exe");
+                fs::write(directory.join("sq.version"), "<version>1</version>").expect("version");
+            }
+            LazerLayout::Current => {
+                fs::create_dir(directory.join("current")).expect("current");
+                fs::write(directory.join("current").join("osu!.exe"), []).expect("exe");
+            }
+            LazerLayout::CurrentVersionOnly => {
+                fs::create_dir(directory.join("current")).expect("current");
+                fs::write(
+                    directory.join("current").join("sq.version"),
+                    "<version>2026.804.2-lazer</version>",
+                )
+                .expect("version");
+            }
+            LazerLayout::BareExecutable => {
+                fs::write(directory.join("osu!.exe"), []).expect("exe");
+            }
+        }
+    }
+
+    /// 写出一个可识别的 stable 目录（`osu!.exe` + `Songs`）。
+    fn write_stable_install(directory: &Path) {
+        fs::write(directory.join("osu!.exe"), []).expect("exe");
+        fs::create_dir(directory.join("Songs")).expect("songs");
+    }
+
+    /// 写出一个可识别的 lazer 数据根（`client.realm` + `files`）。
+    fn write_lazer_data_root(directory: &Path) {
+        fs::write(directory.join("client.realm"), []).expect("realm");
+        fs::create_dir(directory.join("files")).expect("files");
+    }
+
+    /// stable 目录不得带 lazer 布局标记：手动选中的 `current/` 布局目录
+    /// 报错而不是靠 osu!.exe 误判为 stable。
+    #[test]
+    fn stable_rejects_lazer_layout_directory() {
+        let directory = tempfile::tempdir().expect("lazer install");
+        write_lazer_install(directory.path(), LazerLayout::Current);
+        let resolved = resolve_stable(Some(directory.path()));
+        assert!(!resolved.status.valid);
+        assert!(
+            resolved
+                .status
+                .validation_errors
+                .iter()
+                .any(|error| error.contains("lazer"))
+        );
+    }
+
+    /// 自动探测时跳过带 lazer 标记的候选目录；候选全部不可用才报未检测到。
+    #[test]
+    fn stable_auto_detection_skips_lazer_marked_candidates() {
+        let lazer_marked = tempfile::tempdir().expect("lazer install");
+        write_lazer_install(lazer_marked.path(), LazerLayout::Installer);
+        let stable = tempfile::tempdir().expect("stable");
+        write_stable_install(stable.path());
+
+        let resolved = resolve_stable_with_candidates(
+            None,
+            vec![
+                lazer_marked.path().to_path_buf(),
+                stable.path().to_path_buf(),
+            ],
+        );
+        assert!(
+            resolved.status.valid,
+            "{:?}",
+            resolved.status.validation_errors
+        );
+        assert_eq!(
+            resolved.status.install_root,
+            Some(display_path(&stable.path().canonicalize().unwrap()))
+        );
+
+        let missing = resolve_stable_with_candidates(None, vec![lazer_marked.path().to_path_buf()]);
+        assert!(!missing.status.valid);
+        assert_eq!(missing.status.install_root, None);
+    }
+
+    /// 仅凭 osu!.exe 不能认定 lazer 安装根；`current/` 布局（含只有
+    /// sq.version 的）必须被识别并读到版本号。
+    #[test]
+    fn lazer_install_identity_requires_lazer_markers() {
+        let bare = tempfile::tempdir().expect("bare");
+        write_lazer_install(bare.path(), LazerLayout::BareExecutable);
+        let data = tempfile::tempdir().expect("data");
+        write_lazer_data_root(data.path());
+
+        let bare_resolved = resolve_lazer_with_candidates(
+            Some(bare.path()),
+            Some(data.path().to_path_buf()),
+            Vec::new(),
+        );
+        assert!(!bare_resolved.status.valid);
+        assert_eq!(bare_resolved.status.install_root, None);
+
+        let current_only = tempfile::tempdir().expect("current layout");
+        write_lazer_install(current_only.path(), LazerLayout::CurrentVersionOnly);
+        let marked = resolve_lazer_with_candidates(
+            None,
+            Some(data.path().to_path_buf()),
+            vec![current_only.path().to_path_buf()],
+        );
+        assert!(marked.status.valid, "{:?}", marked.status.validation_errors);
+        assert_eq!(
+            marked.status.install_root,
+            Some(display_path(&current_only.path().canonicalize().unwrap()))
+        );
+        assert_eq!(marked.status.version.as_deref(), Some("2026.804.2-lazer"));
+    }
+
+    /// 手动选中 `current/` 子目录时回退到其安装根，数据根仍走自动检测。
+    #[test]
+    fn lazer_accepts_current_directory_selection() {
+        let install = tempfile::tempdir().expect("install");
+        write_lazer_install(install.path(), LazerLayout::Current);
+        let data = tempfile::tempdir().expect("data");
+        write_lazer_data_root(data.path());
+
+        let resolved = resolve_lazer_with_candidates(
+            Some(&install.path().join("current")),
+            Some(data.path().to_path_buf()),
+            Vec::new(),
+        );
+        assert!(
+            resolved.status.valid,
+            "{:?}",
+            resolved.status.validation_errors
+        );
+        assert_eq!(
+            resolved.status.install_root,
+            Some(display_path(&install.path().canonicalize().unwrap()))
+        );
+        assert_eq!(
+            resolved.status.data_root,
+            Some(display_path(&data.path().canonicalize().unwrap()))
+        );
+    }
+
+    /// Windows 上按目录标记校验身份并定位可执行文件。
+    #[cfg(windows)]
+    #[test]
+    fn windows_launch_path_verifies_client_identity() {
+        let stable = tempfile::tempdir().expect("stable");
+        write_stable_install(stable.path());
+        assert_eq!(
+            launch_path(LocalClient::Stable, Some(stable.path())),
+            Some(stable.path().join("osu!.exe"))
+        );
+        // 同一目录只有 osu!.exe，不满足 lazer 身份标记。
+        assert_eq!(launch_path(LocalClient::Lazer, Some(stable.path())), None);
+
+        let current_layout = tempfile::tempdir().expect("lazer");
+        write_lazer_install(current_layout.path(), LazerLayout::Current);
+        // stable 身份不得命中带 lazer 标记的目录。
+        assert_eq!(
+            launch_path(LocalClient::Stable, Some(current_layout.path())),
+            None
+        );
+        assert_eq!(
+            launch_path(LocalClient::Lazer, Some(current_layout.path())),
+            Some(current_layout.path().join("current").join("osu!.exe"))
+        );
+        // 直接选中 current/ 子目录同样可定位。
+        assert_eq!(
+            launch_path(
+                LocalClient::Lazer,
+                Some(&current_layout.path().join("current"))
+            ),
+            Some(current_layout.path().join("current").join("osu!.exe"))
+        );
+
+        let installer = tempfile::tempdir().expect("installer");
+        write_lazer_install(installer.path(), LazerLayout::Installer);
+        assert_eq!(
+            launch_path(LocalClient::Lazer, Some(installer.path())),
+            Some(installer.path().join("osu!.exe"))
+        );
+    }
+
+    /// 类 Unix 上改用 PATH 中的系统命令，安装根不参与解析。
+    #[cfg(not(windows))]
+    #[test]
+    fn unix_launch_path_uses_path_command() {
+        for client in [LocalClient::Stable, LocalClient::Lazer] {
+            assert_eq!(
+                launch_path(client, None),
+                crate::infrastructure::platform::game_command(&client.to_string())
+                    .and_then(crate::infrastructure::platform::find_in_path),
             );
         }
     }
