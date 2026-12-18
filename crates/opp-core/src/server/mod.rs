@@ -14,8 +14,10 @@ mod params;
 mod playlists;
 mod settings;
 mod similarity;
+mod skin_workshop;
 mod system;
 mod tools;
+mod tools_lazer;
 mod translation;
 
 #[cfg(test)]
@@ -82,6 +84,7 @@ impl Server {
             )
             .route("/tools/mania/lanes/reduce", post(tools::reduce_mania_lanes))
             .route("/tools/pp", post(tools::calculate_beatmap_pp))
+            .route("/trainer/generate", post(tools::generate_trainer_beatmap))
             .route("/otd", get(otd::get_status))
             .route("/otd/executable", put(otd::set_executable))
             .route("/otd/start", post(otd::start))
@@ -165,6 +168,20 @@ impl Server {
                 post(local_library::replace_skin_asset),
             )
             .route("/library/skins/export", post(local_library::export_skin))
+            .route("/library/import", post(local_library::import_archives))
+            .route("/skin_workshop/package", post(skin_workshop::open_package))
+            .route("/skin_workshop/action", post(skin_workshop::execute_action))
+            .route("/skin_workshop/preset", post(skin_workshop::execute_preset))
+            .route("/skin_workshop/tree", post(skin_workshop::get_tree))
+            .route(
+                "/skin_workshop/part_preview",
+                post(skin_workshop::get_part_preview),
+            )
+            .route("/skin_workshop/asset", post(skin_workshop::get_asset))
+            .route("/skin_workshop/config", post(skin_workshop::get_config))
+            .route("/lazer/disk_usage", get(tools_lazer::disk_usage))
+            .route("/lazer/dedupe", post(tools_lazer::dedupe))
+            .route("/lazer/dedupe/cancel", post(tools_lazer::cancel_dedupe))
             .route(
                 "/similarity/index_status",
                 get(similarity::get_index_status),

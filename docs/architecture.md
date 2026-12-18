@@ -141,11 +141,23 @@ opp-core capabilities
 | `POST /v1/library/skins/asset` | `{"client": "stable", "skin_resource_id": "...", "asset_resource_id": "..."}` | `LocalSkinAssetPayload` |
 | `POST /v1/library/skins/asset/replace` | `{"client": "stable", "skin_resource_id": "...", "asset_resource_id": "...", "replacement_path": "...", "save_as_new": false}`（`new_skin_name` 可选） | `null` |
 | `POST /v1/library/skins/export` | `{"client": "stable", "skin_resource_id": "...", "out_dir": "..."}` | `String` |
+| `POST /v1/library/import` | `{"archive_paths": ["..."]}` | `{"imported": <usize>, "failures": [<String>]}` |
+| `POST /v1/skin_workshop/package` | `{"path": "..."}` | `LocalSkinSummary` |
+| `POST /v1/skin_workshop/action` | `{"target_skin_resource_id": "...", "mode": <SkinWorkshopWriteMode>, "action": <SkinWorkshopAction>}` | `SkinWorkshopMutationResult` |
+| `POST /v1/skin_workshop/preset` | `{"target_skin_resource_id": "...", "mode": <SkinWorkshopWriteMode>, "preset": <SkinWorkshopPreset>}` | `SkinWorkshopMutationResult` |
+| `POST /v1/skin_workshop/tree` | `{"client": "stable", "skin_resource_id": "..."}` | `SkinTree` |
+| `POST /v1/skin_workshop/part_preview` | `{"client": "stable", "skin_resource_id": "...", "part_key": "..."}` | `SkinPartPreview` |
+| `POST /v1/skin_workshop/asset` | `{"client": "stable", "skin_resource_id": "...", "asset_id": "..."}` | `SkinAssetPayload` |
+| `POST /v1/skin_workshop/config` | `{"client": "stable", "skin_resource_id": "..."}` | `SkinConfigDocument` |
+| `GET /v1/lazer/disk_usage` | — | `LazerDiskUsage` |
+| `POST /v1/lazer/dedupe` | `{"dry_run": false}`（`dry_run` 可选，默认 `false`） | `LazerDedupeResult` |
+| `POST /v1/lazer/dedupe/cancel` | — | `null` |
 | `GET /v1/similarity/index_status?ruleset=osu` | — | `SimilarityIndexStatus` |
 | `PUT /v1/similarity/index` | `{"ruleset": "osu", "directory": "..."}`（`directory` 可选，`null` 表示清除） | `SimilarityIndexStatus` |
 | `POST /v1/similarity/query` | `SimilarityQueryRequest` | `SimilarityQueryResponse` |
 | `POST /v1/similarity/recommend` | `SimilarityRecommendationRequest` | `SimilarityRecommendationResponse` |
 | `POST /v1/tools/pp` | `BeatmapCalculationRequest` | `BeatmapCalculationResult` |
+| `POST /v1/trainer/generate` | `TrainerRequest` | `TrainerResult` |
 
 ## 6. 质量门禁
 
