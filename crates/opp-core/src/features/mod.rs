@@ -36,3 +36,11 @@ pub mod similarity;
 pub mod skin_workshop;
 // 训练谱面生成。
 pub mod trainer;
+// 环境探测与功能可用性评估。
+pub mod collections;
+pub mod danser;
+pub mod encoders;
+pub mod environment;
+pub mod game_session;
+pub mod music_player;
+pub mod tournament_pools;

@@ -26,7 +26,7 @@ url = "2"
 rayon = "1"
 rusqlite = { version = "=0.39.0", features = ["bundled", "fallible_uint"] }
 winreg = "0.55"
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_WindowsProgramming"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_WindowsProgramming", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading"] }
 sha2 = "0.10"
 # 腾讯云 TC3-HMAC-SHA256 签名（翻译 API）。
 hmac = "0.12"

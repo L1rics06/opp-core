@@ -20,7 +20,13 @@ pub struct Core {
     pub oauth: std::sync::Mutex<crate::features::account::OAuthRuntime>,
     /// 令牌刷新互斥锁：并发触发刷新时只放行一个任务真正请求令牌端点。
     pub token_refresh: tokio::sync::Mutex<()>,
-    /// 所有下载/元数据镜像共用的 HTTP 客户端注册表。
+    /// 共享的 Danser 渲染队列。
+    pub danser: std::sync::Arc<crate::features::danser::DanserRuntime>,
+    pub collections: std::sync::Arc<crate::features::collections::CollectionService>,
+    pub collection_task_cancel: std::sync::atomic::AtomicBool,
+    pub online_artwork: crate::features::online_beatmaps::OnlineArtworkCache,
+    pub beatmap_download: std::sync::Mutex<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>>,
+    pub romai_pools: crate::features::tournament_pools::RomaiPoolsClient,
     pub providers: crate::features::online_beatmaps::providers::ProviderRegistry,
     /// 本地库扫描、索引与查询服务。
     pub local_analysis: std::sync::Arc<crate::features::local_analysis::LocalAnalysisService>,
@@ -67,6 +73,14 @@ impl Core {
             credentials: crate::features::account::CredentialStore,
             oauth: std::sync::Mutex::new(crate::features::account::OAuthRuntime::default()),
             token_refresh: tokio::sync::Mutex::new(()),
+            danser: std::sync::Arc::default(),
+            collections: std::sync::Arc::new(crate::features::collections::CollectionService::new(
+                data_dir,
+            )?),
+            collection_task_cancel: std::sync::atomic::AtomicBool::new(false),
+            online_artwork: crate::features::online_beatmaps::OnlineArtworkCache::new(data_dir)?,
+            beatmap_download: std::sync::Mutex::new(None),
+            romai_pools: crate::features::tournament_pools::RomaiPoolsClient::new(data_dir)?,
             providers: crate::features::online_beatmaps::providers::ProviderRegistry::new()?,
             local_analysis,
             local_scores: crate::features::local_scores::LocalScoreService::default(),

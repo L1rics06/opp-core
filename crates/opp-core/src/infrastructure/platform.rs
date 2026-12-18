@@ -228,28 +228,183 @@ pub fn game_command(client: &str) -> Option<&'static str> {
     }
 }
 
-/// 判断某个 osu! 客户端当前是否正在运行。
-pub fn game_process_running(client: &str) -> bool {
+/// osu! 客户端的进程状态：只有能明确探测到在运行或确认未运行时才给出
+/// `Running`／`Stopped`；同名进程无法归属到具体客户端、探测手段本身失败等
+/// 情况一律是 `Unknown`，调用方（涉及文件写入）应按“可能仍在运行”保守处理。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProcessState {
+    Running,
+    Stopped,
+    Unknown,
+}
+
+/// osu! 客户端类别。Windows 上 stable 与 lazer 的进程镜像同名（`osu!.exe`），
+/// 需要结合镜像所在目录的安装产物才能归属。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GameClient {
+    Stable,
+    Lazer,
+}
+
+fn parse_client(client: &str) -> Option<GameClient> {
+    match client {
+        "stable" => Some(GameClient::Stable),
+        "lazer" => Some(GameClient::Lazer),
+        _ => None,
+    }
+}
+
+/// osu!lazer 安装目录特征（.NET apphost 发布残留的托管程序集与运行时配置）。
+pub(crate) const LAZER_INSTALL_MARKERS: [&str; 5] = [
+    "osu!.dll",
+    "osu.Game.dll",
+    "osu!.runtimeconfig.json",
+    "osu!.deps.json",
+    "sq.version",
+];
+
+/// osu!stable 安装目录特征（主数据库或谱面目录）。
+#[cfg(any(windows, test))]
+const STABLE_INSTALL_MARKERS: [&str; 2] = ["osu!.db", "Songs"];
+
+/// 按目录内存在的特征文件归属客户端，两不匹配时为 `None`。特征存在性由
+/// `exists` 闭包提供，纯函数便于用标记集合做跨平台单测。
+#[cfg(any(windows, test))]
+fn classify_markers(exists: impl Fn(&str) -> bool) -> Option<GameClient> {
+    if LAZER_INSTALL_MARKERS.iter().any(|marker| exists(marker)) {
+        Some(GameClient::Lazer)
+    } else if STABLE_INSTALL_MARKERS.iter().any(|marker| exists(marker)) {
+        Some(GameClient::Stable)
+    } else {
+        None
+    }
+}
+
+/// 归属某个进程镜像所在目录。
+#[cfg(windows)]
+fn classify_install_dir(dir: &Path) -> Option<GameClient> {
+    classify_markers(|marker| dir.join(marker).exists())
+}
+
+/// 由全部同名进程的归属结果聚合出状态：枚举确认不存在同名进程才允许断言
+/// `Stopped`；存在本客户端进程即 `Running`；只剩无法归属的进程时它也可能就是
+/// 目标客户端，只能返回 `Unknown`。
+#[cfg(any(windows, test))]
+fn state_from_classifications(client: GameClient, found: &[Option<GameClient>]) -> ProcessState {
+    if found.is_empty() {
+        return ProcessState::Stopped;
+    }
+    if found.contains(&Some(client)) {
+        ProcessState::Running
+    } else {
+        ProcessState::Unknown
+    }
+}
+
+/// 由「枚举到的同名进程镜像路径列表」聚合进程状态：`None` 表示枚举失效或某个
+/// 同名进程的镜像路径读不出来（目标可能恰在其中），与「只剩无法归属的进程」
+/// 一样只能 `Unknown`；空列表（确认无同名进程）是唯一允许 `Stopped` 的情形。
+/// `classify` 参数化后可用假路径与假归属做不依赖真实进程的跨平台单测。
+#[cfg(any(windows, test))]
+fn state_from_image_paths(
+    client: GameClient,
+    paths: Option<&[PathBuf]>,
+    classify: impl Fn(&Path) -> Option<GameClient>,
+) -> ProcessState {
+    let Some(paths) = paths else {
+        return ProcessState::Unknown;
+    };
+    let found: Vec<Option<GameClient>> = paths
+        .iter()
+        .map(|path| path.parent().and_then(&classify))
+        .collect();
+    state_from_classifications(client, &found)
+}
+
+/// 探测某个 osu! 客户端当前的进程状态。
+///
+/// Windows 上 stable 与 lazer 的可执行文件同名（均为 `osu!.exe`），仅凭镜像名
+/// 无法归属：用 ToolHelp32 枚举全部同名进程，再以 OpenProcess +
+/// `QueryFullProcessImageNameW` 读取完整镜像路径，按进程所在目录的安装产物
+/// 归类（lazer 特征：`osu!.dll`／`osu.Game.dll`／`osu!.runtimeconfig.json`／
+/// `osu!.deps.json`／`sq.version` 任一；stable 特征：`osu!.db` 或 `Songs`）。
+/// 归类不了的进程（目录特征两不匹配）不能证明任何客户端停了，因此只有枚举
+/// 确认不存在同名进程才返回 `Stopped`，枚举本身失败（快照创建失败、遍历异常、
+/// 同名进程的镜像路径读不出等）返回 `Unknown`。Linux 按 `/proc` 的 comm 匹配，
+/// `/proc` 枚举失败或 comm 非「不存在」的读取失败同理返回 `Unknown`。
+pub fn game_process_state(client: &str) -> ProcessState {
+    let Some(client) = parse_client(client) else {
+        return ProcessState::Unknown;
+    };
+    #[cfg(windows)]
+    {
+        state_from_image_paths(
+            client,
+            windows_osu_image_paths().as_deref(),
+            classify_install_dir,
+        )
+    }
     #[cfg(not(windows))]
     {
         match client {
-            "stable" => any_process(|comm| comm.ends_with("osu!.exe")),
-            "lazer" => any_process(|comm| comm == "osu!" || comm == "osu-lazer"),
-            _ => false,
+            GameClient::Stable => linux_game_state(|comm| comm.ends_with("osu!.exe")),
+            GameClient::Lazer => linux_game_state(|comm| comm == "osu!" || comm == "osu-lazer"),
         }
     }
-    #[cfg(windows)]
-    {
-        // Windows 端暂未实现该检测，恒为 false，调用方需自行降级处理。
-        let _ = client;
-        false
-    }
+}
+
+/// 判断某个 osu! 客户端当前是否正在运行。
+///
+/// 旧接口：只有确认在运行才返回 `true`，`Unknown` 与 `Stopped` 都是 `false`。
+pub fn game_process_running(client: &str) -> bool {
+    game_process_state(client) == ProcessState::Running
 }
 
 /// 判断 OBS Studio 是否正在运行
 #[cfg(not(windows))]
 pub fn obs_process_running() -> bool {
     any_process(|comm| comm == "obs")
+}
+
+/// 在 `/proc` 中按 comm 匹配客户端进程。
+#[cfg(not(windows))]
+fn linux_game_state(predicate: impl Fn(&str) -> bool) -> ProcessState {
+    linux_game_state_in(Path::new("/proc"), predicate)
+}
+
+/// 同 [`linux_game_state`]，但扫描给定目录（参数化后可用假目录做不依赖真实
+/// `/proc` 的单测）。枚举失败（含迭代中途出错）与 comm 非「不存在」的读取
+/// 失败都是探测失效，返回 `Unknown` 而不是误报「未运行」；单个 comm 缺失
+/// （进程恰在扫描间隙退出，NotFound）视为无匹配跳过。
+#[cfg(not(windows))]
+fn linux_game_state_in(proc_dir: &Path, predicate: impl Fn(&str) -> bool) -> ProcessState {
+    let mut entries = match fs::read_dir(proc_dir) {
+        Ok(entries) => entries,
+        Err(_) => return ProcessState::Unknown,
+    };
+    loop {
+        let entry = match entries.next() {
+            Some(Ok(entry)) => entry,
+            Some(Err(_)) => return ProcessState::Unknown,
+            None => return ProcessState::Stopped,
+        };
+        if !entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.parse::<u32>().is_ok())
+        {
+            continue;
+        }
+        match fs::read_to_string(entry.path().join("comm")) {
+            Ok(comm) => {
+                if predicate(&comm.trim().to_ascii_lowercase()) {
+                    return ProcessState::Running;
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) => return ProcessState::Unknown,
+        }
+    }
 }
 
 /// 遍历 `/proc` 的进程名（comm，统一小写），命中即返回 `true`。
@@ -277,10 +432,20 @@ fn any_process(predicate: impl Fn(&str) -> bool) -> bool {
 
 /// Windows 下用 tasklist 按 IMAGENAME 过滤判断进程是否在运行。
 ///
+/// 旧接口：只有确认进程存在才返回 `true`，探测失败同样返回 `false`。
+///
 /// 必须用 `/FO CSV`：表格格式的镜像名列固定 25 字符宽，超长进程名（如
 /// `OpenTabletDriver.Daemon.exe`）会被截断导致永远匹配失败；CSV 会输出完整名。
 #[cfg(windows)]
 pub fn windows_tasklist_running(image_name: &str) -> bool {
+    windows_tasklist_state(image_name) == Some(true)
+}
+
+/// tasklist 探测内核：`Some(false)` 是 tasklist 正常执行且镜像名不存在，
+/// `None` 表示 tasklist 本身失败（非零退出码或启动失败，结果不明），调用方可
+/// 据此区分「未运行」与「无法判断」。
+#[cfg(windows)]
+fn windows_tasklist_state(image_name: &str) -> Option<bool> {
     use std::os::windows::process::CommandExt;
     use std::process::Command;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -294,14 +459,121 @@ pub fn windows_tasklist_running(image_name: &str) -> bool {
             "CSV",
         ])
         .output()
-        .map(|output| {
-            // CSV 每行以带引号的完整镜像名开头，无匹配时只有 INFO 提示行。
-            let prefix = format!("\"{}\"", image_name.to_ascii_lowercase());
-            String::from_utf8_lossy(&output.stdout)
-                .lines()
-                .any(|line| line.trim_start().to_ascii_lowercase().starts_with(&prefix))
-        })
-        .unwrap_or(false)
+        .ok()
+        // 非零退出码（如过滤条件非法）说明探测本身失败，空输出不能当「未运行」。
+        .filter(|output| output.status.success())
+        .map(|output| tasklist_csv_has_image(&String::from_utf8_lossy(&output.stdout), image_name))
+}
+
+/// tasklist 探测结果到进程状态的映射：`None`（tasklist 本身失败）只能按
+/// `Unknown` 处理，不能冒充「未运行」。
+#[cfg(any(windows, test))]
+fn tasklist_process_state(state: Option<bool>) -> ProcessState {
+    match state {
+        Some(true) => ProcessState::Running,
+        Some(false) => ProcessState::Stopped,
+        None => ProcessState::Unknown,
+    }
+}
+
+/// 解析 tasklist CSV 输出：命中行以带引号的完整镜像名开头，无匹配时只有
+/// INFO 提示行。
+#[cfg(any(windows, test))]
+fn tasklist_csv_has_image(stdout: &str, image_name: &str) -> bool {
+    let prefix = format!("\"{}\"", image_name.to_ascii_lowercase());
+    stdout
+        .lines()
+        .any(|line| line.trim_start().to_ascii_lowercase().starts_with(&prefix))
+}
+
+/// 读取以 NUL 结尾的 UTF-16 名称。
+#[cfg(any(windows, test))]
+fn wide_image_name(wide: &[u16]) -> String {
+    let length = wide
+        .iter()
+        .position(|&unit| unit == 0)
+        .unwrap_or(wide.len());
+    String::from_utf16_lossy(&wide[..length])
+}
+
+/// 枚举全部镜像名为 `osu!.exe` 的进程并读取完整镜像路径。返回 `None` 表示
+/// 枚举失效（快照/遍历失败）或某个同名进程的镜像路径读不出来——目标进程可能
+/// 恰在其中，静默丢弃会误判 `Stopped`——与「无同名进程」（空列表）区分，调用
+/// 方据此只能给出 `Unknown`。
+#[cfg(windows)]
+fn windows_osu_image_paths() -> Option<Vec<PathBuf>> {
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, ERROR_NO_MORE_FILES, GetLastError, INVALID_HANDLE_VALUE,
+    };
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+
+    // SAFETY: 快照句柄在所有返回路径上关闭；PROCESSENTRY32W 按约定先写 dwSize。
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+    if unsafe { Process32FirstW(snapshot, &mut entry) } == 0 {
+        unsafe { CloseHandle(snapshot) };
+        return None;
+    }
+    let mut paths = Vec::new();
+    loop {
+        if wide_image_name(&entry.szExeFile).eq_ignore_ascii_case("osu!.exe") {
+            // 同名进程读不出镜像路径时归属不明，整体按枚举失效处理。
+            let Some(path) = process_image_path(entry.th32ProcessID) else {
+                unsafe { CloseHandle(snapshot) };
+                return None;
+            };
+            paths.push(path);
+        }
+        if unsafe { Process32NextW(snapshot, &mut entry) } != 0 {
+            continue;
+        }
+        // GetLastError 必须紧跟失败的 Process32NextW：只有 ERROR_NO_MORE_FILES
+        // 是正常遍历结束，其他错误说明枚举失效，不能当作「无同名进程」。
+        if unsafe { GetLastError() } != ERROR_NO_MORE_FILES {
+            unsafe { CloseHandle(snapshot) };
+            return None;
+        }
+        break;
+    }
+    unsafe { CloseHandle(snapshot) };
+    Some(paths)
+}
+
+/// OpenProcess 后查询进程完整镜像路径（`PROCESS_NAME_WIN32` 得到盘符路径而
+/// 非设备路径）。句柄打不开（权限不足、进程恰已退出）或查询失败时返回
+/// `None`，该进程归为无法识别。
+#[cfg(windows)]
+fn process_image_path(pid: u32) -> Option<PathBuf> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+        QueryFullProcessImageNameW,
+    };
+
+    // SAFETY: 句柄仅在本函数内使用，无论查询成败都立即关闭。
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return None;
+    }
+    let mut buffer = [0u16; 1024];
+    let mut length = buffer.len() as u32;
+    let filled = unsafe {
+        QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, buffer.as_mut_ptr(), &mut length)
+    };
+    unsafe { CloseHandle(handle) };
+    if filled == 0 {
+        return None;
+    }
+    Some(PathBuf::from(String::from_utf16_lossy(
+        &buffer[..length as usize],
+    )))
 }
 
 /// 按 `/proc` 的 cmdline 全文匹配（等价 `pgrep -f`）。OpenTabletDriver 等
@@ -332,18 +604,29 @@ pub fn unix_cmdline_running(needle: &str) -> bool {
     false
 }
 
-/// 跨平台进程检测：Windows 用 tasklist 按 IMAGENAME 查，其他平台按 `/proc` comm 精确匹配。
-pub fn named_process_running(windows_name: &str, unix_name: &str) -> bool {
+/// 跨平台进程探测的三态版本：`Running`／`Stopped` 只在探测本身成功时给出；
+/// `Unknown` 表示探测手段失败（Windows tasklist 执行失败，类 Unix `/proc`
+/// 枚举失效或进程名读不出），此时目标可能正在运行，调用方应保守处理。
+pub fn named_process_state(windows_name: &str, unix_name: &str) -> ProcessState {
     #[cfg(windows)]
     {
         let _ = unix_name;
-        windows_tasklist_running(windows_name)
+        tasklist_process_state(windows_tasklist_state(windows_name))
     }
     #[cfg(not(windows))]
     {
         let _ = windows_name;
-        unix_process_running(unix_name)
+        let name = unix_name.to_ascii_lowercase();
+        linux_game_state_in(Path::new("/proc"), move |comm| comm == name)
     }
+}
+
+/// 跨平台进程检测：Windows 用 tasklist 按 IMAGENAME 查，其他平台按 `/proc` comm 精确匹配。
+///
+/// 旧 bool 接口：只有确认在运行才返回 `true`，探测失败同样按「未运行」处理；
+/// 需要区分「未运行」与「无法判断」时用 [`named_process_state`]。
+pub fn named_process_running(windows_name: &str, unix_name: &str) -> bool {
+    named_process_state(windows_name, unix_name) == ProcessState::Running
 }
 
 /// 提权路径从根到叶都必须由 root 独占写权限。组成员身份不能作为信任依据。
@@ -580,9 +863,81 @@ pub fn unix_process_running(name: &str) -> bool {
     !unix_process_ids(name).is_empty()
 }
 
-/// tosu 的 PID 列表。tosu（Node 运行时）启动后会把进程名改为 `MainThread`
-/// （内核截断后可能是 `node-MainThread`），因此按 comm 为 `tosu`，或 comm 含
-/// `mainthread` 且 cmdline 含 `tosu` 识别（后者排除同样带 tosu 字样的看门狗 bash）。
+/// tosu 进程状态三态（跨平台）：Windows 走 tasklist 的 `tosu.exe` 探测，类 Unix
+/// 与 [`tosu_process_ids`] 同口径识别，但 `/proc` 枚举失败、遍历出错或任一进程
+/// 的 comm/cmdline 读不出时返回 `Unknown` 而不是误报「未运行」；确认无匹配才
+/// `Stopped`。
+pub fn tosu_process_state() -> ProcessState {
+    #[cfg(windows)]
+    {
+        tasklist_process_state(windows_tasklist_state("tosu.exe"))
+    }
+    #[cfg(not(windows))]
+    {
+        tosu_process_state_in(Path::new("/proc"))
+    }
+}
+
+/// tosu 的进程识别：comm 为 `tosu`，或 comm 含 `mainthread` 且 cmdline 含
+/// `tosu`（tosu 的 Node 运行时启动后会把进程名改为 `MainThread`，内核截断后
+/// 可能是 `node-MainThread`；后者排除同样带 tosu 字样的看门狗 bash）。返回
+/// `None` 表示 comm/cmdline 读不出来、无法下结论（目标可能恰在其中）；
+/// NotFound 视为进程恰在扫描间隙退出，按「不是」处理。
+#[cfg(not(windows))]
+fn tosu_process_matches(entry: &fs::DirEntry) -> Option<bool> {
+    let comm = match fs::read_to_string(entry.path().join("comm")) {
+        Ok(comm) => comm.trim().to_ascii_lowercase(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Some(false),
+        Err(_) => return None,
+    };
+    if comm == "tosu" {
+        return Some(true);
+    }
+    if !comm.contains("mainthread") {
+        return Some(false);
+    }
+    match fs::read(entry.path().join("cmdline")) {
+        Ok(bytes) => Some(
+            String::from_utf8_lossy(&bytes)
+                .to_ascii_lowercase()
+                .contains("tosu"),
+        ),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Some(false),
+        Err(_) => None,
+    }
+}
+
+/// 同 [`tosu_process_state`] 的类 Unix 分支，但扫描给定目录（参数化后可用假
+/// 目录做不依赖真实 `/proc` 的单测）。
+#[cfg(not(windows))]
+fn tosu_process_state_in(proc_dir: &Path) -> ProcessState {
+    let mut entries = match fs::read_dir(proc_dir) {
+        Ok(entries) => entries,
+        Err(_) => return ProcessState::Unknown,
+    };
+    loop {
+        let entry = match entries.next() {
+            Some(Ok(entry)) => entry,
+            Some(Err(_)) => return ProcessState::Unknown,
+            None => return ProcessState::Stopped,
+        };
+        if !entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.parse::<u32>().is_ok())
+        {
+            continue;
+        }
+        match tosu_process_matches(&entry) {
+            Some(true) => return ProcessState::Running,
+            Some(false) => continue,
+            None => return ProcessState::Unknown,
+        }
+    }
+}
+
+/// tosu 的 PID 列表。读不到的进程一律跳过；需要区分「无实例」与「探测失效」
+/// 时用 [`tosu_process_state`]。
 #[cfg(not(windows))]
 pub fn tosu_process_ids() -> Vec<u32> {
     let mut pids = Vec::new();
@@ -597,20 +952,7 @@ pub fn tosu_process_ids() -> Vec<u32> {
         else {
             continue;
         };
-        let comm = fs::read_to_string(entry.path().join("comm"))
-            .unwrap_or_default()
-            .trim()
-            .to_ascii_lowercase();
-        let matched = comm == "tosu"
-            || (comm.contains("mainthread")
-                && fs::read(entry.path().join("cmdline"))
-                    .map(|bytes| {
-                        String::from_utf8_lossy(&bytes)
-                            .to_ascii_lowercase()
-                            .contains("tosu")
-                    })
-                    .unwrap_or(false));
-        if matched {
+        if tosu_process_matches(&entry) == Some(true) {
             pids.push(pid);
         }
     }
@@ -798,5 +1140,221 @@ mod tests {
         let file = dir.path().join("tosu");
         std::os::unix::fs::symlink("/usr/bin/true", &file).unwrap();
         assert!(validate_trusted_program(&file).is_err());
+    }
+
+    #[test]
+    fn game_state_is_unknown_for_unrecognized_clients() {
+        assert_eq!(game_process_state("unknown"), ProcessState::Unknown);
+        assert_eq!(game_process_state(""), ProcessState::Unknown);
+        // 旧 bool 接口对不确定一律按“未运行”处理。
+        assert!(!game_process_running("unknown"));
+    }
+
+    #[test]
+    fn install_markers_classify_client_directories() {
+        let lazer: &[&str] = &["osu!.deps.json", "sq.version"];
+        assert_eq!(
+            classify_markers(|marker| lazer.contains(&marker)),
+            Some(GameClient::Lazer)
+        );
+        let stable: &[&str] = &["Songs"];
+        assert_eq!(
+            classify_markers(|marker| stable.contains(&marker)),
+            Some(GameClient::Stable)
+        );
+        // 任一特征都不存在时无法归属；lazer 与 stable 特征同时出现按 lazer 归属。
+        assert_eq!(classify_markers(|_| false), None);
+        let both: &[&str] = &["osu!.dll", "osu!.db"];
+        assert_eq!(
+            classify_markers(|marker| both.contains(&marker)),
+            Some(GameClient::Lazer)
+        );
+    }
+
+    #[test]
+    fn classifications_aggregate_into_process_state() {
+        // 枚举确认不存在同名进程：唯一允许断言 Stopped 的情形。
+        assert_eq!(
+            state_from_classifications(GameClient::Stable, &[]),
+            ProcessState::Stopped
+        );
+        // 命中本客户端即 Running，即便夹着无法归属的进程。
+        assert_eq!(
+            state_from_classifications(GameClient::Lazer, &[None, Some(GameClient::Lazer)]),
+            ProcessState::Running
+        );
+        // 只剩无法归属或其他客户端的进程：可能就是目标客户端，也可能是别人。
+        assert_eq!(
+            state_from_classifications(GameClient::Lazer, &[None]),
+            ProcessState::Unknown
+        );
+        assert_eq!(
+            state_from_classifications(GameClient::Stable, &[Some(GameClient::Lazer)]),
+            ProcessState::Unknown
+        );
+    }
+
+    #[test]
+    fn image_path_failures_never_report_stopped() {
+        // 枚举失效（含某个同名进程的镜像路径读不出）映射为 None：结果不明。
+        assert_eq!(
+            state_from_image_paths(GameClient::Stable, None, |_| None),
+            ProcessState::Unknown
+        );
+        // 路径可读但父目录特征两不匹配：同样不得断言 Stopped。
+        let path = [PathBuf::from("C:/somewhere/osu!.exe")];
+        assert_eq!(
+            state_from_image_paths(GameClient::Lazer, Some(path.as_slice()), |_| None),
+            ProcessState::Unknown
+        );
+        // 唯一允许 Stopped 的仍是「确认无同名进程」（空列表）。
+        assert_eq!(
+            state_from_image_paths(GameClient::Stable, Some(&[]), |_| None),
+            ProcessState::Stopped
+        );
+        // 可归属时仍正常给出 Running。
+        assert_eq!(
+            state_from_image_paths(GameClient::Lazer, Some(path.as_slice()), |dir| {
+                (dir.to_string_lossy() == "C:/somewhere").then_some(GameClient::Lazer)
+            }),
+            ProcessState::Running
+        );
+    }
+
+    #[test]
+    fn tasklist_csv_matches_full_image_name_only() {
+        let rows = "\"svchost.exe\",\"1234\",\"Services\",\"0\",\"12,345 K\"\r\n";
+        assert!(tasklist_csv_has_image(rows, "svchost.exe"));
+        // 前缀相似的镜像名不得误报；无匹配时只有 INFO 提示行。
+        assert!(!tasklist_csv_has_image(rows, "svcho.exe"));
+        assert!(!tasklist_csv_has_image(
+            "INFO: No tasks are running which match the specified criteria.\r\n",
+            "svchost.exe"
+        ));
+        // 超过 25 字符的镜像名在 CSV 中不被截断。
+        let long = "\"OpenTabletDriver.Daemon.exe\",\"999\",\"Console\",\"1\",\"10,000 K\"\r\n";
+        assert!(tasklist_csv_has_image(long, "OpenTabletDriver.Daemon.exe"));
+        assert!(!tasklist_csv_has_image(long, "OpenTabletDriver.Daemo"));
+    }
+
+    #[test]
+    fn tasklist_failure_maps_to_unknown_not_stopped() {
+        assert_eq!(tasklist_process_state(Some(true)), ProcessState::Running);
+        assert_eq!(tasklist_process_state(Some(false)), ProcessState::Stopped);
+        // tasklist 本身失败（None）不得冒充「未运行」。
+        assert_eq!(tasklist_process_state(None), ProcessState::Unknown);
+    }
+
+    #[test]
+    fn wide_image_name_decodes_up_to_terminator() {
+        let mut entry = [0u16; 260];
+        for (index, unit) in "OSU!.EXE".encode_utf16().enumerate() {
+            entry[index] = unit;
+        }
+        assert_eq!(wide_image_name(&entry), "OSU!.EXE");
+        assert!(wide_image_name(&entry).eq_ignore_ascii_case("osu!.exe"));
+        let empty = [0u16; 260];
+        assert_eq!(wide_image_name(&empty), "");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_game_state_scans_fake_proc_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("42")).unwrap();
+        fs::write(dir.path().join("42/comm"), "osu!\n").unwrap();
+        fs::create_dir_all(dir.path().join("43")).unwrap();
+        fs::write(dir.path().join("43/comm"), "systemd\n").unwrap();
+        // 非数字目录（self 之类）跳过。
+        fs::create_dir_all(dir.path().join("self")).unwrap();
+        assert_eq!(
+            linux_game_state_in(dir.path(), |comm| comm == "osu!"),
+            ProcessState::Running
+        );
+        assert_eq!(
+            linux_game_state_in(dir.path(), |comm| comm == "no-such"),
+            ProcessState::Stopped
+        );
+
+        // comm 缺失（进程恰在扫描间隙退出，NotFound）跳过，不影响结论。
+        fs::create_dir_all(dir.path().join("44")).unwrap();
+        assert_eq!(
+            linux_game_state_in(dir.path(), |comm| comm == "no-such"),
+            ProcessState::Stopped
+        );
+
+        // comm 非 NotFound 的读取失败（此处为目录）意味着探测失效，不得报 Stopped。
+        fs::create_dir_all(dir.path().join("45/comm")).unwrap();
+        assert_eq!(
+            linux_game_state_in(dir.path(), |comm| comm == "no-such"),
+            ProcessState::Unknown
+        );
+
+        // 枚举失败同理。
+        assert_eq!(
+            linux_game_state_in(&dir.path().join("missing"), |_| true),
+            ProcessState::Unknown
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn tosu_state_scans_fake_proc_dir() {
+        let write_proc = |dir: &Path, name: &str, files: &[(&str, &str)]| {
+            fs::create_dir_all(dir.join(name)).unwrap();
+            for (file, content) in files {
+                fs::write(dir.join(name).join(file), content).unwrap();
+            }
+        };
+
+        // 确认无匹配才 Stopped：其他应用改名后的 mainthread 进程、comm 缺失
+        // （扫描间隙退出）与非数字目录都不构成命中。
+        let dir = tempfile::tempdir().unwrap();
+        write_proc(dir.path(), "7", &[("comm", "systemd\n")]);
+        write_proc(
+            dir.path(),
+            "8",
+            &[
+                ("comm", "node-MainThread\n"),
+                ("cmdline", "node\x00/opt/other/app.js\x00"),
+            ],
+        );
+        write_proc(dir.path(), "9", &[]);
+        write_proc(dir.path(), "self", &[]);
+        assert_eq!(tosu_process_state_in(dir.path()), ProcessState::Stopped);
+
+        // comm 直接是 tosu，或 mainthread 且 cmdline 含 tosu：Running。
+        let dir = tempfile::tempdir().unwrap();
+        write_proc(dir.path(), "10", &[("comm", "tosu\n")]);
+        assert_eq!(tosu_process_state_in(dir.path()), ProcessState::Running);
+        let dir = tempfile::tempdir().unwrap();
+        write_proc(
+            dir.path(),
+            "11",
+            &[
+                ("comm", "node-MainThread\n"),
+                ("cmdline", "node\x00/opt/tosu/index.js\x00"),
+            ],
+        );
+        assert_eq!(tosu_process_state_in(dir.path()), ProcessState::Running);
+
+        // comm 读不出（目录占位）是探测失效，不得报 Stopped。
+        let dir = tempfile::tempdir().unwrap();
+        write_proc(dir.path(), "12", &[("comm", "systemd\n")]);
+        fs::create_dir_all(dir.path().join("13/comm")).unwrap();
+        assert_eq!(tosu_process_state_in(dir.path()), ProcessState::Unknown);
+
+        // mainthread 进程的 cmdline 读不出同理：无法排除目标。
+        let dir = tempfile::tempdir().unwrap();
+        write_proc(dir.path(), "14", &[("comm", "node-MainThread\n")]);
+        fs::create_dir_all(dir.path().join("14/cmdline")).unwrap();
+        assert_eq!(tosu_process_state_in(dir.path()), ProcessState::Unknown);
+
+        // 枚举失败同理。
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            tosu_process_state_in(&dir.path().join("missing")),
+            ProcessState::Unknown
+        );
     }
 }
