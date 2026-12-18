@@ -255,8 +255,7 @@ fn parse_client(client: &str) -> Option<GameClient> {
 }
 
 /// osu!lazer 安装目录特征（.NET apphost 发布残留的托管程序集与运行时配置）。
-#[cfg(any(windows, test))]
-const LAZER_INSTALL_MARKERS: [&str; 5] = [
+pub(crate) const LAZER_INSTALL_MARKERS: [&str; 5] = [
     "osu!.dll",
     "osu.Game.dll",
     "osu!.runtimeconfig.json",
