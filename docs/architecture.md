@@ -114,6 +114,33 @@ opp-core capabilities
 | `POST /v1/local_database/initialize` | `{"directory": "..."}` | `LocalDatabaseStatus` |
 | `POST /v1/local_database/retry` | — | `LocalDatabaseStatus` |
 | `POST /v1/local_database/locate` | `{"directory": "..."}` | `LocalDatabaseStatus` |
+| `GET /v1/library/storage` | — | `Vec<LocalLibraryStorageStatus>` |
+| `POST /v1/library/migrate` | — | `Vec<LocalLibraryStorageStatus>` |
+| `GET /v1/library/sources` | — | `Vec<LocalSourceStatus>` |
+| `PUT /v1/library/sources/{client}` | `{"path": "..."}` | `LocalSourceStatus` |
+| `DELETE /v1/library/sources/{client}` | — | `LocalSourceStatus` |
+| `GET /v1/library/index_status` | — | `LocalIndexLoadStatus` |
+| `GET /v1/library/summary?client=stable` | — | `LocalLibrarySummary` 或 `null` |
+| `POST /v1/library/scan` | `{"client": "stable", "force": false}` | `LocalLibrarySummary` |
+| `POST /v1/library/scan/cancel` | `{"client": "stable"}` | `null` |
+| `POST /v1/library/scores/refresh` | `{"force": false}` | `ScoreStatus` |
+| `POST /v1/library/beatmap_presence` | `{"ids": [1, 2], "client": "stable"}`（`client` 可选） | `Vec<LocalBeatmapPresence>` |
+| `POST /v1/library/beatmaps/query` | `BeatmapQuery` | `Page<LocalBeatmapSummary>` |
+| `POST /v1/library/beatmap_sets/query` | `BeatmapQuery` | `Page<LocalBeatmapSetSummary>` |
+| `POST /v1/library/beatmap_sets/pick_random` | `{"query": <BeatmapQuery>, "exclude_set_key": "..."}`（`exclude_set_key` 可选） | `LocalBeatmapSetSummary` 或 `null` |
+| `GET /v1/library/artwork_sample` | — | `Vec<LocalArtwork>` |
+| `POST /v1/library/beatmaps/detail` | `{"client": "stable", "resource_id": "..."}` | `LocalBeatmapDetail` |
+| `POST /v1/library/beatmaps/path` | `{"client": "stable", "resource_id": "..."}` | `String` |
+| `POST /v1/library/beatmaps/background` | `{"client": "stable", "resource_id": "...", "size": "thumbnail"}`（`size` 可选） | data-URL `String` 或 `null` |
+| `POST /v1/library/beatmaps/audio` | `{"client": "stable", "resource_id": "..."}` | `LocalBeatmapAudioPayload` |
+| `POST /v1/library/beatmap_sets/get` | `{"client": "stable", "set_key": "...", "ruleset": "osu"}` | `LocalBeatmapSetSummary` |
+| `POST /v1/library/beatmap_sets/export` | `{"client": "stable", "set_key": "...", "out_dir": "..."}` | `String` |
+| `POST /v1/library/skins/query` | `SkinQuery` | `Page<LocalSkinSummary>` |
+| `POST /v1/library/skins/detail` | `{"client": "stable", "resource_id": "..."}` | `LocalSkinDetail` |
+| `POST /v1/library/skins/preview` | `{"client": "stable", "resource_id": "..."}` | `LocalSkinPreview` |
+| `POST /v1/library/skins/asset` | `{"client": "stable", "skin_resource_id": "...", "asset_resource_id": "..."}` | `LocalSkinAssetPayload` |
+| `POST /v1/library/skins/asset/replace` | `{"client": "stable", "skin_resource_id": "...", "asset_resource_id": "...", "replacement_path": "...", "save_as_new": false}`（`new_skin_name` 可选） | `null` |
+| `POST /v1/library/skins/export` | `{"client": "stable", "skin_resource_id": "...", "out_dir": "..."}` | `String` |
 
 ## 6. 质量门禁
 

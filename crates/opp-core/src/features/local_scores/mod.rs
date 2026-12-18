@@ -1,5 +1,6 @@
 //! Read-only local score catalog. Game databases are never opened for writing.
 // 支持 stable 的 `scores.db` 与 lazer 的 `client.realm`，按文件指纹缓存并增量刷新。
+pub mod operations;
 mod stable;
 use crate::{
     error::{CommandError, CommandResult},
@@ -14,6 +15,8 @@ use std::{
     sync::Mutex,
     time::SystemTime,
 };
+
+pub use operations::refresh_local_scores;
 
 /// 一条本地成绩（stable 与 lazer 统一后的模型）。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
