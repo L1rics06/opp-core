@@ -102,9 +102,9 @@ struct LazerFile {
     volume: u64,
 }
 
-/// 启动 lazer 去重任务：抢占 `RUNNING` 标志防并发，检测到 lazer 客户端
-/// 正在运行时拒绝执行；实际扫描与替换在后台线程进行，进度经
-/// `lazer-dedupe-progress` 事件推送。
+/// 启动 lazer 去重任务：抢占 `RUNNING` 标志防并发，确认 lazer 正在运行时拒绝
+/// 执行（实际写入前则要求确认已停止，检测不确定同样拒绝）；实际扫描与替换
+/// 在后台线程进行，进度经 `lazer-dedupe-progress` 事件推送。
 /// 供前端调用的 Tauri 命令：扫描并去重可安全识别的重复文件。
 /// 前端输入在命令层反序列化；失败统一通过 `CommandResult` 返回可展示的原因。
 pub async fn dedupe_lazer_files(
@@ -149,11 +149,8 @@ fn run(
     if CANCELLED.load(Ordering::Relaxed) {
         return Ok(cancelled(result));
     }
-    if platform::game_process_running("lazer") {
-        return Err(CommandError::new(
-            "LAZER_RUNNING",
-            "检测到 osu!lazer 正在运行，为避免与游戏写入竞争请先关闭它再执行",
-        ));
+    if platform::game_process_state("lazer") == platform::ProcessState::Running {
+        return Err(lazer_running_error());
     }
 
     let lazer_root = resolve_lazer_files_root(&service)?;
@@ -255,6 +252,11 @@ fn run(
         return Ok(result);
     }
 
+    // 实际写入前的进程门槛：只有确认 lazer 已停止才允许替换文件。
+    if let Some(error) = write_rejection(platform::game_process_state("lazer")) {
+        return Err(error);
+    }
+
     // 5. 逐个替换：临时硬链接 → rename 覆盖，保证中间态不出现半成品。
     let total = pairs_on_volume.len();
     reporter.emit("link", 0, total, true);
@@ -278,6 +280,28 @@ fn run(
 fn cancelled(mut result: LazerDedupeResult) -> LazerDedupeResult {
     result.cancelled = true;
     result
+}
+
+/// lazer 确认在运行时统一返回的拒绝错误。
+fn lazer_running_error() -> CommandError {
+    CommandError::new(
+        "LAZER_RUNNING",
+        "检测到 osu!lazer 正在运行，为避免与游戏写入竞争请先关闭它再执行",
+    )
+}
+
+/// 实际写入前的进程门槛：只有确认 lazer 已停止才放行。Windows 上 stable 与
+/// lazer 同名（osu!.exe）无法归属、Linux 探测失败等 `Unknown` 情况一律拒绝，
+/// 避免与可能仍在运行的游戏竞争写文件。
+fn write_rejection(state: platform::ProcessState) -> Option<CommandError> {
+    match state {
+        platform::ProcessState::Stopped => None,
+        platform::ProcessState::Running => Some(lazer_running_error()),
+        platform::ProcessState::Unknown => Some(CommandError::new(
+            "LAZER_STATE_UNKNOWN",
+            "无法确认 osu!lazer 是否已关闭，请先关闭所有 osu! 客户端再执行",
+        )),
+    }
 }
 
 fn record_failure(result: &mut LazerDedupeResult, path: &Path, message: String) {
@@ -509,6 +533,15 @@ mod tests {
         assert!(is_content_hash(&"a".repeat(64)));
         assert!(!is_content_hash(&"a".repeat(32)));
         assert!(!is_content_hash("song-title.mp3"));
+    }
+
+    #[test]
+    fn write_gate_only_admits_confirmed_stopped_state() {
+        assert!(write_rejection(platform::ProcessState::Stopped).is_none());
+        let running = write_rejection(platform::ProcessState::Running).expect("running");
+        assert_eq!(running.code, "LAZER_RUNNING");
+        let unknown = write_rejection(platform::ProcessState::Unknown).expect("unknown");
+        assert_eq!(unknown.code, "LAZER_STATE_UNKNOWN");
     }
 
     #[test]
