@@ -35,29 +35,8 @@ pub fn run(options: ServeOptions) -> Result<(), String> {
     result
 }
 
-fn default_data_dir() -> PathBuf {
-    #[cfg(windows)]
-    {
-        std::env::var_os("APPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir)
-            .join("opp-core")
-    }
-    #[cfg(not(windows))]
-    {
-        std::env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .or_else(|| {
-                opp_core::infrastructure::platform::home_dir()
-                    .map(|home| home.join(".local").join("share"))
-            })
-            .unwrap_or_else(std::env::temp_dir)
-            .join("opp-core")
-    }
-}
-
 async fn serve(options: ServeOptions) -> Result<(), String> {
-    let data_dir = options.data_dir.unwrap_or_else(default_data_dir);
+    let data_dir = options.data_dir.unwrap_or_else(crate::default_data_dir);
     std::fs::create_dir_all(&data_dir)
         .map_err(|error| format!("无法创建数据目录 {}：{error}", data_dir.display()))?;
 

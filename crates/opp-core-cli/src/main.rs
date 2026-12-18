@@ -1,11 +1,15 @@
-//! opp-core 命令行入口：启动本地 HTTP API 或打印平台能力。
+//! opp-core 命令行入口：启动本地 HTTP API、打印平台能力或评估功能可用性。
 
+mod availability;
 mod lock;
 mod serve;
 mod token;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+
+use opp_core::features::environment::FeatureId;
+use opp_core::features::local_analysis::LocalClient;
 
 /// 解析出的子命令。
 #[derive(Debug, PartialEq, Eq)]
@@ -14,6 +18,11 @@ enum Command {
         data_dir: Option<PathBuf>,
         listen: Option<String>,
         token_file: Option<PathBuf>,
+    },
+    FeatureAvailability {
+        data_dir: Option<PathBuf>,
+        client: LocalClient,
+        feature: FeatureId,
     },
     Capabilities,
     Help,
@@ -33,8 +42,50 @@ fn parse(args: &[String]) -> Result<Command, String> {
             Ok(Command::Capabilities)
         }
         "serve" => parse_serve(rest),
+        "feature-availability" => parse_feature_availability(rest),
         other => Err(format!("未知命令：{other}")),
     }
+}
+
+/// 解析客户端取值，与 HTTP 接口保持一致的错误文案。
+fn parse_client(value: &str) -> Result<LocalClient, String> {
+    match value {
+        "stable" => Ok(LocalClient::Stable),
+        "lazer" => Ok(LocalClient::Lazer),
+        _ => Err("参数错误（client）：必须是 stable 或 lazer".to_string()),
+    }
+}
+
+fn parse_feature_availability(args: &[String]) -> Result<Command, String> {
+    let mut data_dir = None;
+    let mut client = None;
+    let mut feature = None;
+    let mut index = 0;
+    while index < args.len() {
+        let flag = args[index].as_str();
+        let value = args
+            .get(index + 1)
+            .ok_or_else(|| format!("选项 {flag} 缺少值"))?;
+        match flag {
+            "--data-dir" => data_dir = Some(PathBuf::from(value)),
+            "--client" => client = Some(parse_client(value)?),
+            "--feature" => {
+                feature = Some(
+                    value
+                        .parse::<FeatureId>()
+                        .map_err(|error| error.to_string())?,
+                )
+            }
+            other if other.starts_with("--") => return Err(format!("未知选项：{other}")),
+            other => return Err(format!("无法识别的参数：{other}")),
+        }
+        index += 2;
+    }
+    Ok(Command::FeatureAvailability {
+        data_dir,
+        client: client.ok_or_else(|| "缺少选项 --client".to_string())?,
+        feature: feature.ok_or_else(|| "缺少选项 --feature".to_string())?,
+    })
 }
 
 fn parse_serve(args: &[String]) -> Result<Command, String> {
@@ -67,6 +118,28 @@ fn print_usage() {
     println!("{USAGE}");
 }
 
+/// 数据目录缺省值，serve 与 feature-availability 共用。
+fn default_data_dir() -> PathBuf {
+    #[cfg(windows)]
+    {
+        std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join("opp-core")
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| {
+                opp_core::infrastructure::platform::home_dir()
+                    .map(|home| home.join(".local").join("share"))
+            })
+            .unwrap_or_else(std::env::temp_dir)
+            .join("opp-core")
+    }
+}
+
 const USAGE: &str = "\
 opp-core：osu! 工具集 OPP 的无界面核心，本地 HTTP API 服务。
 
@@ -79,6 +152,12 @@ opp-core：osu! 工具集 OPP 的无界面核心，本地 HTTP API 服务。
       --listen <地址>      监听地址，仅允许本机回环地址，默认 127.0.0.1:0。
       --token-file <路径>  访问令牌文件，默认 <数据目录>/core.token；
                            不存在时自动生成 64 个十六进制字符的令牌。
+  opp-core feature-availability --client <stable|lazer> --feature <功能标识>
+      [--data-dir <目录>]
+      评估指定功能在当前环境对指定客户端的可用性，输出 JSON 后退出。
+      --client <客户端>    目标客户端：stable 或 lazer。
+      --feature <标识>     功能标识（snake_case），如 game_launch。
+      --data-dir <目录>    数据目录，含义与 serve 相同。
   opp-core capabilities
       打印当前平台能力开关的 JSON。
   opp-core --help | -h
@@ -101,6 +180,27 @@ fn main() -> ExitCode {
                 }
                 Err(error) => {
                     eprintln!("opp-core：能力序列化失败：{error}");
+                    ExitCode::from(1)
+                }
+            }
+        }
+        Ok(Command::FeatureAvailability {
+            data_dir,
+            client,
+            feature,
+        }) => {
+            let options = availability::Options {
+                data_dir,
+                client,
+                feature,
+            };
+            match availability::run(options) {
+                Ok(text) => {
+                    println!("{text}");
+                    ExitCode::SUCCESS
+                }
+                Err(message) => {
+                    eprintln!("opp-core：{message}");
                     ExitCode::from(1)
                 }
             }
@@ -134,6 +234,7 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::{Command, parse};
+    use opp_core::features::local_analysis::LocalClient;
     use std::path::PathBuf;
 
     fn args(list: &[&str]) -> Vec<String> {
@@ -176,6 +277,48 @@ mod tests {
                 token_file: None,
             })
         );
+    }
+
+    #[test]
+    fn parses_feature_availability_with_all_options() {
+        let command = parse(&args(&[
+            "feature-availability",
+            "--data-dir",
+            "D:/opp-data",
+            "--client",
+            "stable",
+            "--feature",
+            "game_launch",
+        ]))
+        .unwrap();
+        assert_eq!(
+            command,
+            Command::FeatureAvailability {
+                data_dir: Some(PathBuf::from("D:/opp-data")),
+                client: LocalClient::Stable,
+                feature: "game_launch".parse().unwrap(),
+            }
+        );
+    }
+
+    #[test]
+    fn rejects_bad_feature_availability_arguments() {
+        assert!(parse(&args(&["feature-availability"])).is_err());
+        assert!(parse(&args(&["feature-availability", "--client", "stable"])).is_err());
+        assert!(parse(&args(&["feature-availability", "--feature", "game_launch"])).is_err());
+        assert!(parse(&args(&["feature-availability", "--client"])).is_err());
+        assert!(parse(&args(&["feature-availability", "--feature"])).is_err());
+        assert!(parse(&args(&["feature-availability", "--client", "steam"])).is_err());
+        assert!(parse(&args(&["feature-availability", "--feature", "bogus"])).is_err());
+        let positional = args(&[
+            "feature-availability",
+            "--client",
+            "stable",
+            "--feature",
+            "game_launch",
+            "positional",
+        ]);
+        assert!(parse(&positional).is_err());
     }
 
     #[test]
