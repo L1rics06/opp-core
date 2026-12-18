@@ -4,16 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{ page.title | escape }} · {{ site.title }}</title>
+  <link rel="icon" type="image/svg+xml" href="{{ '/mark.svg' | relative_url }}">
   <link rel="stylesheet" href="{{ '/wiki.css' | relative_url }}">
 </head>
 <body>
   <header>
     <div class="bar">
       <a class="brand" href="{{ '/' | relative_url }}">
-        <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="3">
-          <circle cx="16" cy="16" r="13"/><circle cx="16" cy="16" r="7"/>
-          <circle cx="25" cy="7" r="4" fill="currentColor" stroke="var(--paper)" stroke-width="2"/>
-        </svg>
+        <img src="{{ '/mark.svg' | relative_url }}" width="32" height="32" alt="">
         opp-core <span>Wiki</span>
       </a>
       <a href="https://github.com/{{ site.repository }}">GitHub ↗</a>

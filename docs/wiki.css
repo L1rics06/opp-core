@@ -32,7 +32,6 @@ header { border-bottom: 1px solid var(--line); }
 .bar, footer, .brand { display: flex; align-items: center; justify-content: space-between; }
 .bar { height: 72px; font-size: 14px; font-weight: 600; }
 .brand { gap: 10px; font-size: 22px; letter-spacing: -.04em; }
-.brand svg { color: var(--accent); }
 .brand span { color: var(--muted); font-weight: 400; }
 .columns {
   display: grid;

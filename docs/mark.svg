@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="3">
+  <style>
+    svg { color: #b72163; --paper: #fff; }
+    @media (prefers-color-scheme: dark) { svg { color: #ff91c1; --paper: #191a22; } }
+  </style>
+  <circle cx="16" cy="16" r="13"/>
+  <circle cx="16" cy="16" r="7"/>
+  <circle cx="25" cy="7" r="4" fill="currentColor" stroke="var(--paper)" stroke-width="2"/>
+</svg>
