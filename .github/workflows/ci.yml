@@ -48,24 +48,31 @@ jobs:
         if: failure() && runner.os == 'Linux'
         shell: bash
         run: |
-          report() {
-            awk -v title="$2" '
-              /^---- .* stdout ----$/ { name = $2; next }
-              name != "" && /panicked at / {
-                loc = $0; sub(/^.*panicked at /, "", loc)
-                text = loc
-                for (i = 0; i < 4 && (getline line) > 0; i++) {
-                  gsub(/\r/, "", line)
-                  text = text " %0A " line
-                }
-                print "::error title=" title "::" name " %0A " text
-                name = ""
-              }
-              /^error(\[[A-Z0-9]+\])?: / {
-                first = $0; getline second; gsub(/\r/, "", second)
-                print "::error title=" title "::" first " %0A " second
-              }
-            ' "$1" | head -n 10
-          }
-          report clippy-output.txt clippy
-          report test-output.txt test
+          python3 - <<'PY'
+          import re
+
+          COLOR = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+          def report(path, title):
+              try:
+                  with open(path, encoding="utf-8", errors="replace") as source:
+                      lines = [COLOR.sub("", line) for line in source.read().splitlines()]
+              except OSError:
+                  return
+              found, name = [], None
+              for index, line in enumerate(lines):
+                  header = re.match(r"^---- (.*) stdout ----$", line)
+                  if header:
+                      name = header.group(1)
+                  elif name and "panicked at " in line:
+                      detail = " %0A ".join([line] + lines[index + 1 : index + 5])
+                      found.append(f"::error title={title}::{name} %0A {detail[:1500]}")
+                      name = None
+                  elif re.match(r"^error(\[[A-Z0-9]+\])?: ", line):
+                      following = lines[index + 1] if index + 1 < len(lines) else ""
+                      found.append(f"::error title={title}::{line} %0A {following[:1500]}")
+              print("\n".join(found[:10]))
+
+          report("clippy-output.txt", "clippy")
+          report("test-output.txt", "test")
+          PY
