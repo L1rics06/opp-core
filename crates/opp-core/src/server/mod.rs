@@ -9,6 +9,7 @@ mod events;
 mod guard;
 mod local_database;
 mod local_library;
+mod obs;
 mod osekai;
 mod otd;
 mod params;
@@ -19,6 +20,7 @@ mod skin_workshop;
 mod system;
 mod tools;
 mod tools_lazer;
+mod tosu;
 mod translation;
 
 #[cfg(test)]
@@ -105,6 +107,16 @@ impl Server {
             .route("/otd/start", post(otd::start))
             .route("/otd/stop", post(otd::stop))
             .route("/otd/backup", post(otd::backup))
+            .route("/tosu", get(tosu::get_status))
+            .route("/tosu/logs", get(tosu::get_logs))
+            .route("/tosu/executable", put(tosu::set_executable))
+            .route("/tosu/lyrics_executable", put(tosu::set_lyrics_executable))
+            .route("/tosu/start", post(tosu::start))
+            .route("/tosu/stop", post(tosu::stop))
+            .route("/obs", get(obs::get_status))
+            .route("/obs/connection", put(obs::save_connection))
+            .route("/obs/scenes", get(obs::get_scenes))
+            .route("/obs/refresh", post(obs::refresh_selected))
             .route("/translation/texts", post(translation::translate_texts))
             .route("/translation/credential", put(translation::set_credential))
             .route("/translation/test", post(translation::test_connection))

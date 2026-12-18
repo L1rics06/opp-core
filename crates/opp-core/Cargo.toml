@@ -9,7 +9,7 @@ description = "Headless osu! toolkit core: local library, collections, downloads
 
 [features]
 default = []
-server = ["dep:axum", "dep:futures-util"]
+server = ["dep:axum"]
 
 [dependencies]
 tokio.workspace = true
@@ -21,8 +21,9 @@ thiserror.workspace = true
 uuid.workspace = true
 chrono.workspace = true
 axum = { workspace = true, optional = true }
-futures-util = { workspace = true, optional = true }
+futures-util.workspace = true
 reqwest.workspace = true
+tokio-tungstenite.workspace = true
 url.workspace = true
 rayon.workspace = true
 rusqlite.workspace = true
@@ -50,8 +51,6 @@ windows-sys.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
-futures-util.workspace = true
-tokio-tungstenite = "0.26"
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 tempfile = "3"
