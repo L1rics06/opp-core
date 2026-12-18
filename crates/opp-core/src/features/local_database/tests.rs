@@ -253,7 +253,8 @@ fn path_errors_are_retryable_and_readonly_library_is_not_reported_ready() {
     let _ = status;
     service.shutdown();
     fs::set_permissions(&library, original).unwrap();
-    assert_eq!(service.retry().unwrap().phase, DatabasePhase::Ready);
+    let status = service.retry().unwrap();
+    assert_eq!(status.phase, DatabasePhase::Ready, "{status:?}");
 }
 
 /// 并发初始化收敛到同一个库与同一 UUID。

@@ -53,8 +53,12 @@ jobs:
               /^---- .* stdout ----$/ { name = $2; next }
               name != "" && /panicked at / {
                 loc = $0; sub(/^.*panicked at /, "", loc)
-                getline message; gsub(/\r/, "", message)
-                print "::error title=" title "::" name " %0A " loc " %0A " message
+                text = loc
+                for (i = 0; i < 4 && (getline line) > 0; i++) {
+                  gsub(/\r/, "", line)
+                  text = text " %0A " line
+                }
+                print "::error title=" title "::" name " %0A " text
                 name = ""
               }
               /^error(\[[A-Z0-9]+\])?: / {
