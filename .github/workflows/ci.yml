@@ -51,10 +51,12 @@ jobs:
           python3 - <<'PY'
           import re
 
+          COLOR = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
           def report(path, title):
               try:
                   with open(path, encoding="utf-8", errors="replace") as source:
-                      lines = source.read().splitlines()
+                      lines = [COLOR.sub("", line) for line in source.read().splitlines()]
               except OSError:
                   return
               found, name = [], None
