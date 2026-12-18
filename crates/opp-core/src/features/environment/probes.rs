@@ -45,10 +45,15 @@ pub fn feature_availability(
             LocalClient::Lazer => facts.launchable = is_launchable(core, client)?,
         },
         FeatureId::LocalRead => facts.readable = is_readable(core, client)?,
-        // 收藏写回尚未迁移到核心库；文件关联与显示伽马只取决于平台；工具域
-        // 条目已在 tool_availability 中返回。
-        FeatureId::CollectionWrite
-        | FeatureId::FileAssociation
+        FeatureId::CollectionWrite => {
+            // 写回目标是 stable 安装根目录下的 collection.db；lazer 只读，不探测。
+            if client == LocalClient::Stable {
+                facts.writable = collection_db_writable(core)?;
+                facts.process = client_process(client);
+            }
+        }
+        // 文件关联与显示伽马只取决于平台；工具域条目已在 tool_availability 中返回。
+        FeatureId::FileAssociation
         | FeatureId::DisplayGamma
         | FeatureId::TosuStart
         | FeatureId::TosuStop
@@ -69,8 +74,17 @@ pub fn feature_availability(
         }
         FeatureId::DanserRender => {
             let settings = core.store.settings_snapshot()?;
-            facts.danser = external_tool(settings.danser_executable_path.as_deref(), "danser");
-            facts.ffmpeg = external_tool(settings.ffmpeg_executable_path.as_deref(), "ffmpeg");
+            // 与 danser 渲染入口同口径：可执行文件沿用其路径发现规则，FFmpeg
+            // 依次检查设置路径、PATH 与发行包自带目录；只做文件系统检查，不执行进程。
+            facts.danser = crate::features::danser::resolve_danser_path(
+                settings.danser_executable_path.as_deref(),
+            )
+            .is_some();
+            facts.ffmpeg = crate::features::danser::resolve_ffmpeg_path(
+                settings.ffmpeg_executable_path.as_deref(),
+                settings.danser_executable_path.as_deref(),
+            )
+            .is_some();
         }
     }
     Ok(evaluate(feature, &facts))
@@ -198,6 +212,18 @@ fn is_readable(core: &crate::Core, client: LocalClient) -> CommandResult<bool> {
 fn is_writable(core: &crate::Core, client: LocalClient) -> CommandResult<bool> {
     let source = resolved_source(core, client)?;
     Ok(io_root(&source, client).is_some_and(|root| {
+        std::fs::metadata(root)
+            .map(|metadata| metadata.is_dir() && !metadata.permissions().readonly())
+            .unwrap_or(false)
+    }))
+}
+
+/// collection.db 写回目录的可写探测：与 `collections::stable` 的 `stable_path`
+/// 同口径取 stable 安装根目录——写回的临时文件、`.db.bak` 备份与失败回滚都
+/// 落在该目录，目录可写即一并满足备份要求。沿用只读元数据检查，不落盘探测文件。
+fn collection_db_writable(core: &crate::Core) -> CommandResult<bool> {
+    let source = core.local_analysis.source_status(LocalClient::Stable)?;
+    Ok(source.install_root.as_deref().is_some_and(|root| {
         std::fs::metadata(root)
             .map(|metadata| metadata.is_dir() && !metadata.permissions().readonly())
             .unwrap_or(false)

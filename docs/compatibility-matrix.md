@@ -69,7 +69,7 @@ Authorization: Bearer <token>
 | `game_launch` | 安装可解析（`resolve_client_install`）→ available / missing_configuration |
 | `beatmap_import` | stable：谱面目录可写；lazer：可启动 |
 | `local_read` | 数据目录可读（stable 谱面目录 / lazer `files` 仓库） |
-| `collection_write` | 恒 unsupported（收藏写回尚未迁入核心库） |
+| `collection_write` | 仅 stable：目录可写且进程确认已停 → available；Running → temporarily_blocked；Unknown → detection_failed；lazer → unsupported（收藏为只读镜像） |
 | `lazer_dedupe` | 非 lazer → unsupported；进程 Running → temporarily_blocked；Unknown → detection_failed；已停且可写 → available；不可写 → missing_configuration |
 | `stable_video_fix` | 非 stable → unsupported；缺 ffmpeg → missing_dependency；不可写 → missing_configuration；Running → temporarily_blocked；Unknown → detection_failed；已停 → available |
 | `danser_render` | 必须同时找到 Danser 和 FFmpeg，缺少任一程序时返回 missing_dependency |
@@ -162,7 +162,12 @@ feature-availability 判定为准。
 | 客户端启动 / .osz 打开 / 回放读取 | ✅ | ✅ | `game_session`（服务已迁，HTTP 路由未接） |
 | tosu 集成 | ✅ | ✅ | `/v1/tosu*`（`Core.tosu`），提权校验仅 Linux |
 | OBS 集成 | ✅ | ✅ | `/v1/obs*`（`Core.obs`） |
-| danser 集成 | 仅可用性判定（`danser_render`） | — | 服务未迁入 core |
+| 收藏夹读写 | ✅ `collection.db` 读/写回、备份恢复、stable 同步 | ⚠ Realm 只读镜像，可导出独立 Stable 格式包供 lazer 一键导入 | 写回仅 stable（`collection_write` 判定）；服务已迁，路由未接 |
+| danser 回放渲染 | ✅ stable 回放 | ✅ lazer 回放（谱面/皮肤暂存后渲染） | `Core.danser` 渲染队列，FFmpeg 必需；服务已迁，路由未接 |
+| FFmpeg / 编码器探测 | ✅ | ✅ | `encoders`（按 FFmpeg 路径缓存），客户端无关；路由未接 |
+| 在线谱面批量下载 | ✅（`client=stable` 导入） | ✅（`client=lazer` 导入） | 缺省只存 .osz 到显式 `destination`；服务已迁，路由未接 |
+| 音乐队列 | ✅ | ✅ | `MusicQueue` 纯 Rust 队列/模式导航/来源回退；解码与硬件播放由宿主实现 |
+| 比赛图池 | 客户端无关 | 客户端无关 | rino/opp/romai（`Core.romai_pools`），导入目标随收藏夹；路由未接 |
 
 ## 平台能力开关
 

@@ -95,8 +95,21 @@ pub fn evaluate(feature: FeatureId, facts: &Facts) -> FeatureAvailability {
             LocalClient::Lazer => configured(facts.launchable),
         },
         FeatureId::LocalRead => configured(facts.readable),
-        // 收藏写回尚未迁移到核心库，无论环境如何都不可用。
-        FeatureId::CollectionWrite => Availability::Unsupported,
+        // 收藏写回仅支持 stable（lazer 收藏夹只读）：写回的临时文件与 .db.bak
+        // 备份落在 collection.db 同目录，目录可写即一并满足备份要求；进程须确认
+        // 已停止，探测不确定按未停止处理，避免与游戏退出时的回写冲突。
+        FeatureId::CollectionWrite => {
+            if facts.client != LocalClient::Stable {
+                Availability::Unsupported
+            } else {
+                match facts.process {
+                    ProcessState::Running => Availability::TemporarilyBlocked,
+                    ProcessState::Unknown => Availability::DetectionFailed,
+                    ProcessState::Stopped if facts.writable => Availability::Available,
+                    ProcessState::Stopped => Availability::MissingConfiguration,
+                }
+            }
+        }
         FeatureId::LazerDedupe => {
             if facts.client != LocalClient::Lazer {
                 Availability::Unsupported
@@ -165,6 +178,8 @@ fn report(feature: FeatureId, status: Availability) -> FeatureAvailability {
                 FeatureId::TosuStart | FeatureId::TosuStop | FeatureId::ObsConnect
             ) {
                 "该功能属于外部工具域，请使用对应的专用能力判定。"
+            } else if feature == FeatureId::CollectionWrite {
+                "收藏写回仅支持 osu!stable；lazer 收藏夹为只读镜像。"
             } else {
                 "该功能与当前客户端不匹配，或尚未迁移到核心库。"
             };

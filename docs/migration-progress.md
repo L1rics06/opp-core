@@ -40,7 +40,12 @@
 | `environment` | ✅ 完整 | `GET /v1/feature-availability` | 功能可用性判定：纯函数评估 + 无副作用只读探测 |
 | `game_session` | ⚠️ 服务已迁 | 无 | 安装解析、客户端启动、.osz 打开、媒体/回放读取就绪，路由未接 |
 | `community` | ⚠️ 服务已迁 | 无 | 赛事浏览与房间管理逻辑在库，路由未接 |
-| `online_beatmaps` | ⚠️ 部分 | 无 | 仅有 `providers` 镜像注册表（已入 `Core.providers`）；搜索/详情/下载业务未迁全 |
+| `collections` | ✅ 完整 | 无 | stable `collection.db` 读写、备份/恢复、stable 同步；lazer Realm 只读镜像；独立 Stable 格式导出包供 lazer 导入（`Core.collections` + 任务取消标志） |
+| `danser` | ✅ 完整 | 无 | 发现/状态/profile、渲染队列批量入队/取消/进度事件（`Core.danser`，事件 `danser-render-progress`） |
+| `encoders` | ✅ 完整 | 无 | FFmpeg 状态与编码器能力探测（按路径缓存）；模块函数，不占服务字段 |
+| `music_player` | ✅ 队列核心 | 无 | `MusicQueue` 纯 Rust 队列构建/合并、播放模式导航、来源回退；音频解码与硬件播放按约定由宿主实现，core 无播放代码 |
+| `tournament_pools` | ✅ 完整 | 无 | rino/opp 拉取、romai 缓存客户端（`Core.romai_pools`）、本地优先导入与快照持久化 |
+| `online_beatmaps` | 批量服务 | 无 | 搜索/收集/详情/背景图（`Core.online_artwork`）/镜像状态/批量下载与取消（`Core.beatmap_download`）；下载 `destination` 显式指定，`client` 缺省只存 .osz、指定后导入该客户端 |
 
 ### 1.4 tools 与 server/cli
 
@@ -58,19 +63,20 @@
 - `03daf21` 统一启动与进程识别使用的 lazer 文件标记，优先验证 current 目录。
 - `c2c0497` 添加 CLI 功能可用性查询。
 - `ba3f6e6` 接入 tosu 管理权限、OBS 连接条件及 Danser 双依赖检查。
+- 本批并入六组 feature 模块（`collections`、`danser`、`encoders`、`music_player`、`tournament_pools`、`online_beatmaps` 批量下载），注册点已进 `core.rs` / `features/mod.rs`；`environment` 的 `collection_write` 由恒 unsupported 改为真实判定（仅 stable，进程须确认已停）。HTTP 路由均未接。
 
 ## 3. 验证状态
 
-- 本机 Windows 已通过格式、Clippy、全特性和默认特性测试。尚未完成本分支 Linux 验证。
+- 此前增量（至 `ba3f6e6`）本机 Windows 已通过格式、Clippy、全特性和默认特性测试；本批新增模块已通过 Windows 本地工作区测试。每次提交的双平台结果见 [CI](https://github.com/L1rics06/opp-core/actions/workflows/ci.yml)。
 - 完成门禁以本分支 `codex/core-platform` 自身的双平台 CI（fmt/clippy/test）为准；main 的 CI 结果不代表本分支状态。
 
 ## 4. 剩余业务依赖（仍在 OPP）
 
 1. `game_session` 的 HTTP 路由（服务与单测已就绪，属后续 R 阶段）。
 2. `community`（赛事/房间）的 HTTP 路由——服务层已就绪，等后续 R 阶段。
-3. `online_beatmaps` 搜索、详情、下载与导入的完整业务迁移及路由。
-4. 收藏写回（`collection_write`）尚未迁入核心库，环境判定中恒为 unsupported。
-5. 尚需逐项迁移收藏同步和备份、Danser 队列、无界面渲染与编码器探测、音乐播放业务和比赛图池，补齐客户端相关契约测试。
+3. 本批六组的 `/v1` 路由全部未接：Rust 服务已就绪，属后续 R 阶段（Rust 服务与 HTTP 层分开盘点）。
+4. 音乐播放仅迁入 `MusicQueue` 队列核心：音频解码、播放输出与系统集成按 AGENTS.md 留在宿主壳，core 无硬件播放代码。
+5. 后续迁移包括跨任务的下载队列、收藏分享码与归档导入，以及宿主侧契约测试。
 6. 明确不迁（留在 OPP 桌面壳）：窗口管理、托盘、全局热键、剪贴板、系统媒体集成、自更新（见 AGENTS.md "Stays Out of Core"）。
 
 > 源仓库（OPP）侧未逐一核对；剩余项以 OPP 代码实际引用为准，本文以 opp-core 库内可见状态为准。

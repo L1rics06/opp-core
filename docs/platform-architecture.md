@@ -47,10 +47,11 @@ LocalDatabaseService ├─→ LocalAnalysisService ─→ SkinWorkshopService
 data_dir ────────────┘        （缩略图上限读自 store 设置）
 OsuApi · AvatarCache · CredentialStore · OAuthRuntime · token_refresh
 TranslationService · OtdRuntime · ProviderRegistry · LocalScoreService · SimilarityRuntime
-TosuRuntime · ObsRuntime
+TosuRuntime · ObsRuntime · DanserRuntime · CollectionService（+ collection_task_cancel）
+OnlineArtworkCache · beatmap_download 取消槽 · RomaiPoolsClient
 ```
 
-关键约束：装配在宿主启动阶段同步完成；`local_analysis` 与 `local_database` 双向挂接后 `skin_workshop` 才能构造；新 feature 迁入时在此加字段、在 `features/mod.rs` 加声明。`environment` 与 `game_session` 不占服务字段，以模块函数（参数为 `&Core`）提供：`environment::feature_availability` 做无副作用的只读探测与功能可用性判定（HTTP 入口 `GET /v1/feature-availability`），`game_session` 承担客户端安装解析、启动、.osz 打开与媒体/回放读取。
+关键约束：装配在宿主启动阶段同步完成；`local_analysis` 与 `local_database` 双向挂接后 `skin_workshop` 才能构造；新 feature 迁入时在此加字段、在 `features/mod.rs` 加声明。`environment` 与 `game_session` 不占服务字段，以模块函数（参数为 `&Core`）提供：`environment::feature_availability` 做无副作用的只读探测与功能可用性判定（HTTP 入口 `GET /v1/feature-availability`），`game_session` 承担客户端安装解析、启动、.osz 打开与媒体/回放读取。`encoders`、`tournament_pools::service`、`online_beatmaps::commands` 同样是 `&Core` 模块函数；`music_player::MusicQueue` 是宿主直接使用的纯 Rust 队列类型（无音频解码与硬件播放），不占字段。
 
 ## 4. 数据面
 
@@ -80,4 +81,4 @@ TosuRuntime · ObsRuntime
 
 ## 8. 当前状态
 
-迁移进度与剩余依赖见 `docs/migration-progress.md`（随阶段更新）。分支 `codex/core-platform`（`6b3ed29`）已并入 R4 `1c62115`（工具路由）与 M5 `12bc5b9`（tosu/OBS 及路由）。本分支增量：`4e8b031` 进程三态检测与 lazer 写防护、`8d38811` 安装根/数据根区分与启动路径解析、`8692e1c` 共享启动目标、`/v1/feature-availability` 鉴权查询与 CLI `feature-availability` 子命令。阶段完成以本分支自身的双平台 CI 全绿为准，main 的 CI 结果不代表本分支状态。
+迁移进度与剩余依赖见 `docs/migration-progress.md`（随阶段更新）。分支 `codex/core-platform`（`6b3ed29` 起）已并入 R4 `1c62115`（工具路由）、M5 `12bc5b9`（tosu/OBS 及路由）与三态进程检测等增量；`6b3ed29` 之后并入本批六组 feature 模块（collections、danser、encoders、music_player、tournament_pools、online_beatmaps 全量业务）并注册进 `Core`，HTTP 路由未接。阶段完成以本分支自身的双平台 CI 全绿为准，main 的 CI 结果不代表本分支状态。

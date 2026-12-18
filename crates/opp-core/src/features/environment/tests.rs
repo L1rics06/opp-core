@@ -3,8 +3,9 @@
 //! （snake_case）单元测试。
 use super::*;
 
+use crate::Core;
 use crate::features::local_analysis::models::LocalClient;
-use crate::infrastructure::platform::ProcessState;
+use crate::infrastructure::platform::{ProcessState, game_process_state};
 
 fn facts(client: LocalClient) -> Facts {
     Facts {
@@ -120,14 +121,47 @@ fn local_read_follows_readable() {
 }
 
 #[test]
-fn collection_write_is_unsupported_until_migrated() {
-    for client in [LocalClient::Stable, LocalClient::Lazer] {
-        let probe = facts(client);
-        assert_eq!(
-            status_of(FeatureId::CollectionWrite, &probe),
-            Availability::Unsupported
-        );
-    }
+fn collection_write_rejects_lazer_as_read_only() {
+    let probe = facts(LocalClient::Lazer);
+    let report = evaluate(FeatureId::CollectionWrite, &probe);
+    assert_eq!(report.status, Availability::Unsupported);
+    assert_eq!(report.reason_code.as_deref(), Some("unsupported"));
+    assert_eq!(
+        report.message.as_deref(),
+        Some("收藏写回仅支持 osu!stable；lazer 收藏夹为只读镜像。")
+    );
+}
+
+#[test]
+fn collection_write_requires_writable_and_confirmed_stopped() {
+    let probe = facts(LocalClient::Stable);
+    assert_eq!(
+        status_of(FeatureId::CollectionWrite, &probe),
+        Availability::Available
+    );
+
+    // 目录不可写（含无法定位 stable 安装根目录）按缺配置处理。
+    let mut unwritable = probe;
+    unwritable.writable = false;
+    assert_eq!(
+        status_of(FeatureId::CollectionWrite, &unwritable),
+        Availability::MissingConfiguration
+    );
+
+    // 游戏在运行 → 暂时阻止；探测不确定 → 不得当作已停止，判定探测失败。
+    let mut running = probe;
+    running.process = ProcessState::Running;
+    assert_eq!(
+        status_of(FeatureId::CollectionWrite, &running),
+        Availability::TemporarilyBlocked
+    );
+
+    let mut unknown = probe;
+    unknown.process = ProcessState::Unknown;
+    assert_eq!(
+        status_of(FeatureId::CollectionWrite, &unknown),
+        Availability::DetectionFailed
+    );
 }
 
 #[test]
@@ -272,11 +306,7 @@ fn matrix_windows_stable_covers_all_features() {
         (FeatureId::GameLaunch, Availability::Available, None),
         (FeatureId::BeatmapImport, Availability::Available, None),
         (FeatureId::LocalRead, Availability::Available, None),
-        (
-            FeatureId::CollectionWrite,
-            Availability::Unsupported,
-            Some("unsupported"),
-        ),
+        (FeatureId::CollectionWrite, Availability::Available, None),
         (
             FeatureId::LazerDedupe,
             Availability::Unsupported,
@@ -382,11 +412,7 @@ fn matrix_linux_stable_covers_all_features() {
         (FeatureId::GameLaunch, Availability::Available, None),
         (FeatureId::BeatmapImport, Availability::Available, None),
         (FeatureId::LocalRead, Availability::Available, None),
-        (
-            FeatureId::CollectionWrite,
-            Availability::Unsupported,
-            Some("unsupported"),
-        ),
+        (FeatureId::CollectionWrite, Availability::Available, None),
         (
             FeatureId::LazerDedupe,
             Availability::Unsupported,
@@ -716,4 +742,56 @@ fn feature_id_parse_rejects_unknown_names_as_invalid_args() {
     assert_eq!(error.code, "INVALID_ARGS");
     // 契约区分大小写，不接受 PascalCase 命名。
     assert!("GameLaunch".parse::<FeatureId>().is_err());
+}
+
+// 探测链路（probes::feature_availability）：lazer 恒只读不支持；stable 按真实
+// 进程三态给出一致结论；DanserRender 复用 danser 的路径与 FFmpeg 发现规则。
+
+#[test]
+fn collection_write_probe_reports_read_only_lazer_and_real_stable_state() {
+    let app = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("Songs")).unwrap();
+    let core = Core::new(app.path()).unwrap();
+    core.local_analysis
+        .set_source(LocalClient::Stable, root.path())
+        .unwrap();
+
+    // lazer 只读：不触发进程与目录探测，恒为 Unsupported。
+    let lazer =
+        feature_availability(&core, LocalClient::Lazer, FeatureId::CollectionWrite).unwrap();
+    assert_eq!(lazer.status, Availability::Unsupported);
+
+    let report =
+        feature_availability(&core, LocalClient::Stable, FeatureId::CollectionWrite).unwrap();
+    match game_process_state("stable") {
+        ProcessState::Stopped => assert_eq!(report.status, Availability::Available),
+        ProcessState::Running => assert_eq!(report.status, Availability::TemporarilyBlocked),
+        // 探测失效不得冒充「已停止」并给出可写回的结论。
+        ProcessState::Unknown => assert_eq!(report.status, Availability::DetectionFailed),
+    }
+}
+
+#[test]
+fn danser_render_probe_follows_danser_discovery_rules() {
+    let app = tempfile::tempdir().unwrap();
+    let dist = tempfile::tempdir().unwrap();
+    let core = Core::new(app.path()).unwrap();
+    // 只创建符合 danser 命名规则的可执行文件与发行包自带 FFmpeg，不执行进程。
+    #[cfg(windows)]
+    let danser_name = "danser-cli.exe";
+    #[cfg(not(windows))]
+    let danser_name = "danser-cli";
+    std::fs::write(dist.path().join(danser_name), b"").unwrap();
+    std::fs::write(dist.path().join("ffmpeg"), b"").unwrap();
+    core.store
+        .update_settings(|settings| {
+            settings.danser_executable_path =
+                Some(dist.path().join(danser_name).to_string_lossy().into_owned());
+        })
+        .unwrap();
+
+    let report = feature_availability(&core, LocalClient::Stable, FeatureId::DanserRender).unwrap();
+    assert_eq!(report.status, Availability::Available);
+    assert_eq!(report.reason_code, None);
 }
