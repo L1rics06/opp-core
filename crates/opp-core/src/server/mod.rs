@@ -9,14 +9,18 @@ mod events;
 mod guard;
 mod local_database;
 mod local_library;
+mod obs;
 mod osekai;
 mod otd;
 mod params;
 mod playlists;
 mod settings;
 mod similarity;
+mod skin_workshop;
 mod system;
 mod tools;
+mod tools_lazer;
+mod tosu;
 mod translation;
 
 #[cfg(test)]
@@ -98,11 +102,22 @@ impl Server {
             )
             .route("/tools/mania/lanes/reduce", post(tools::reduce_mania_lanes))
             .route("/tools/pp", post(tools::calculate_beatmap_pp))
+            .route("/trainer/generate", post(tools::generate_trainer_beatmap))
             .route("/otd", get(otd::get_status))
             .route("/otd/executable", put(otd::set_executable))
             .route("/otd/start", post(otd::start))
             .route("/otd/stop", post(otd::stop))
             .route("/otd/backup", post(otd::backup))
+            .route("/tosu", get(tosu::get_status))
+            .route("/tosu/logs", get(tosu::get_logs))
+            .route("/tosu/executable", put(tosu::set_executable))
+            .route("/tosu/lyrics_executable", put(tosu::set_lyrics_executable))
+            .route("/tosu/start", post(tosu::start))
+            .route("/tosu/stop", post(tosu::stop))
+            .route("/obs", get(obs::get_status))
+            .route("/obs/connection", put(obs::save_connection))
+            .route("/obs/scenes", get(obs::get_scenes))
+            .route("/obs/refresh", post(obs::refresh_selected))
             .route("/translation/texts", post(translation::translate_texts))
             .route("/translation/credential", put(translation::set_credential))
             .route("/translation/test", post(translation::test_connection))
@@ -181,6 +196,20 @@ impl Server {
                 post(local_library::replace_skin_asset),
             )
             .route("/library/skins/export", post(local_library::export_skin))
+            .route("/library/import", post(local_library::import_archives))
+            .route("/skin_workshop/package", post(skin_workshop::open_package))
+            .route("/skin_workshop/action", post(skin_workshop::execute_action))
+            .route("/skin_workshop/preset", post(skin_workshop::execute_preset))
+            .route("/skin_workshop/tree", post(skin_workshop::get_tree))
+            .route(
+                "/skin_workshop/part_preview",
+                post(skin_workshop::get_part_preview),
+            )
+            .route("/skin_workshop/asset", post(skin_workshop::get_asset))
+            .route("/skin_workshop/config", post(skin_workshop::get_config))
+            .route("/lazer/disk_usage", get(tools_lazer::disk_usage))
+            .route("/lazer/dedupe", post(tools_lazer::dedupe))
+            .route("/lazer/dedupe/cancel", post(tools_lazer::cancel_dedupe))
             .route(
                 "/similarity/index_status",
                 get(similarity::get_index_status),

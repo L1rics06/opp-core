@@ -7,6 +7,8 @@ use axum::extract::State;
 use serde::Deserialize;
 
 use crate::Core;
+use crate::features::trainer::{self, TrainerRequest, TrainerResult};
+use crate::infrastructure::tasks;
 use crate::tools;
 use crate::tools::mania_lanes::ManiaLaneChart;
 use crate::tools::models::ManiaConversionResult;
@@ -71,6 +73,18 @@ pub async fn calculate_beatmap_pp(
     Ok(Json(
         tools::pp_calc::calculate_beatmap_pp(&core, request).await?,
     ))
+}
+
+/// 按速率与难度参数把本地谱面重写为训练用谱面（同步服务，卸载到阻塞池）。
+pub async fn generate_trainer_beatmap(
+    State(core): State<Arc<Core>>,
+    ApiJson(request): ApiJson<TrainerRequest>,
+) -> Result<Json<TrainerResult>, ApiError> {
+    let result = tasks::blocking_io("generate_trainer_beatmap", move || {
+        trainer::generate_trainer_beatmap(&core, request)
+    })
+    .await??;
+    Ok(Json(result))
 }
 
 #[cfg(test)]
@@ -156,6 +170,26 @@ mod tests {
     async fn pp_invalid_json_body_is_invalid_args() {
         let (router, _dir) = test_router();
         let response = json_request(&router, Method::POST, "/v1/tools/pp", "{not json").await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(response_json(response).await["code"], "INVALID_ARGS");
+    }
+
+    // 训练谱面生成的快乐路径需要已扫描的谱面索引与 ffmpeg，不做文件级测试；
+    // 请求体校验失败发生在读取源谱面之前，不会创建任何文件。
+    #[tokio::test]
+    async fn trainer_invalid_json_body_is_invalid_args() {
+        let (router, _dir) = test_router();
+        let response =
+            json_request(&router, Method::POST, "/v1/trainer/generate", "{not json").await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(response_json(response).await["code"], "INVALID_ARGS");
+    }
+
+    // TrainerRequest 的必填字段没有 serde 默认值：{} 在进入服务前就被拒绝。
+    #[tokio::test]
+    async fn trainer_empty_body_is_invalid_args() {
+        let (router, _dir) = test_router();
+        let response = json_request(&router, Method::POST, "/v1/trainer/generate", "{}").await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         assert_eq!(response_json(response).await["code"], "INVALID_ARGS");
     }

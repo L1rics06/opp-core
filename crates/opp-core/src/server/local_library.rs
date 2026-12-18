@@ -3,11 +3,12 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Path, RawQuery, State};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::Core;
 use crate::domain::Ruleset;
 use crate::error::{CommandError, CommandResult};
+use crate::features::beatmap_import;
 use crate::features::local_analysis;
 use crate::features::local_analysis::models::{
     BackgroundSize, BeatmapQuery, LocalArtwork, LocalBeatmapAudioPayload, LocalBeatmapDetail,
@@ -119,6 +120,19 @@ pub struct SkinExportBody {
     pub client: LocalClient,
     pub skin_resource_id: String,
     pub out_dir: String,
+}
+
+/// 请求体：要导入 stable Songs 目录的 `.osz` 曲包路径列表。
+#[derive(Deserialize)]
+pub struct ImportArchivesBody {
+    pub archive_paths: Vec<String>,
+}
+
+/// 曲包导入结果：成功处理数（含“已安装而跳过”）与逐包失败描述。
+#[derive(Serialize)]
+pub struct ImportArchivesResult {
+    pub imported: usize,
+    pub failures: Vec<String>,
 }
 
 /// 把路径或查询参数中的 client 字符串解析为 `LocalClient`。
@@ -421,6 +435,18 @@ pub async fn export_skin(
     ))
 }
 
+/// 批量校验 `.osz` 曲包并解压进 stable Songs 目录（同步服务，卸载到阻塞池）。
+pub async fn import_archives(
+    State(core): State<Arc<Core>>,
+    ApiJson(body): ApiJson<ImportArchivesBody>,
+) -> Result<Json<ImportArchivesResult>, ApiError> {
+    let (imported, failures) = tasks::blocking_io("import_archives_into_stable_songs", move || {
+        beatmap_import::import_archives_into_stable_songs(&core, &body.archive_paths)
+    })
+    .await??;
+    Ok(Json(ImportArchivesResult { imported, failures }))
+}
+
 #[cfg(test)]
 mod tests {
     use axum::http::{Method, StatusCode};
@@ -529,6 +555,43 @@ mod tests {
                 "INVALID_ARGS",
                 "{uri}"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn import_rejects_a_broken_body() {
+        let (router, _dir) = test_router();
+        let response = json_request(&router, Method::POST, "/v1/library/import", "{not json").await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(response_json(response).await["code"], "INVALID_ARGS");
+    }
+
+    /// 空列表不触碰任何文件：stable 来源不可用（本机未安装或探测失败）时
+    /// 服务直接报 `COLLECTION_SOURCE_UNAVAILABLE`；探测到有效 stable 时
+    /// 返回 `imported=0、failures=[]`，两者都证明导入入口只做来源校验。
+    #[tokio::test]
+    async fn import_with_empty_paths_only_checks_the_stable_source() {
+        let (router, _dir) = test_router();
+        let response = json_request(
+            &router,
+            Method::POST,
+            "/v1/library/import",
+            r#"{"archive_paths":[]}"#,
+        )
+        .await;
+        match response.status() {
+            StatusCode::BAD_REQUEST => {
+                assert_eq!(
+                    response_json(response).await["code"],
+                    "COLLECTION_SOURCE_UNAVAILABLE"
+                );
+            }
+            StatusCode::OK => {
+                let value = response_json(response).await;
+                assert_eq!(value["imported"], 0);
+                assert_eq!(value["failures"], json!([]));
+            }
+            status => panic!("import 返回了意外的状态码：{status}"),
         }
     }
 

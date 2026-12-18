@@ -30,6 +30,10 @@ pub struct Core {
     pub similarity: std::sync::Arc<crate::features::similarity::SimilarityRuntime>,
     /// 皮肤工坊：OSK 导入、组件替换、预设迁移与原子发布。
     pub skin_workshop: std::sync::Arc<crate::features::skin_workshop::SkinWorkshopService>,
+    /// tosu 进程共享运行时（托管子进程、日志与实时数据缓存）。
+    pub tosu: std::sync::Arc<crate::features::tosu::TosuRuntime>,
+    /// OBS WebSocket 连接状态。
+    pub obs: std::sync::Arc<crate::features::obs::ObsRuntime>,
 }
 
 impl Core {
@@ -70,6 +74,8 @@ impl Core {
                 crate::features::similarity::SimilarityRuntime::default(),
             ),
             skin_workshop,
+            tosu: std::sync::Arc::new(crate::features::tosu::TosuRuntime::default()),
+            obs: std::sync::Arc::new(crate::features::obs::ObsRuntime::default()),
         })
     }
 }
