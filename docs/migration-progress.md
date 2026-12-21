@@ -1,13 +1,19 @@
 # 迁移进度盘点
 
-基线：`6b3ed29`（分支 `codex/core-platform`，2026-12-18 盘点）。该分支已并入 R4 `1c62115`（工具 HTTP 路由）与 M5 `12bc5b9`（tosu/OBS 及其路由）。本文件回答两个问题：哪些业务已从 OPP 迁入 opp-core，哪些还留在 OPP。接口明细以 `docs/architecture.md` 为准，此处只列清单与状态。
+本页以 [opp-core `f8a89d7`](https://github.com/L1rics06/opp-core/commit/f8a89d7b54826cc2f2ac4c5f09f515a74a5bb2d8) 和 [OPP `be28511`](https://github.com/osuplusplus/OPP/commit/be285117577c79e20cd62585bcd9bdf679964581) 为基线。下表的状态描述 Rust 侧实现，HTTP 列单独列出服务接口。桌面接入范围见[桌面谱库接入](desktop-library.md)。
+
+| 阶段 | 已验证 | 仍需验收 |
+| --- | --- | --- |
+| 核心生命周期和恢复 | 已合入核心 `main`。统一目录锁、启动监听、索引恢复、关闭等待和收藏跨文件回滚，双平台 CI 通过 | 真实断电和文件系统损坏 |
+| 桌面谱库接入 | 已推送桌面功能分支。38 个命令保留前端参数和返回类型，复用核心的谱库、数据库、成绩和皮肤工坊 | 桌面 Linux、真实窗口与大库性能，尚未合入桌面 `dev` |
 
 ## 1. 已迁入
 
-### 1.1 运行设施（迁移早已完成，服务各 feature）
+### 1.1 运行设施
 
 | 位置 | 模块 | 说明 |
 |---|---|---|
+| `src/` 顶层 | `core` `lifecycle` | 装配服务，协调启动、恢复和关停 |
 | `src/` 顶层 | `events` `runtime` `hooks` `error` | 进程内事件总线、可安装 tokio 运行时、宿主钩子、`CommandResult` |
 | `infrastructure/` | `http` `osu_api` `proxy` | 出站 HTTP、osu! API 授权/令牌、代理自动发现 |
 | `infrastructure/` | `storage` `logging` | `StateStore`（设置/缓存/引导记录）、JSONL 日志 |
@@ -24,7 +30,7 @@
 |---|---|---|---|
 | `account` | ✅ 完整 | `/v1/account*`（OAuth、凭据、资料、成绩、头像、缓存） | 凭据走系统密钥环 |
 | `settings` | ✅ 完整 | `/v1/settings*` | 含引导标记 |
-| `local_database` | ✅ 完整 | `/v1/local_database*`、`/v1/library/storage|migrate|sources|index_status|summary|scan*` | 状态机服务 |
+| `local_database` | ✅ 完整 | `/v1/local_database*`、`/v1/library/storage`、`/v1/library/migrate` | 状态机服务 |
 | `local_analysis` | ✅ 完整 | `/v1/library/*`（谱面/皮肤扫描、查询与资源访问） | 本地库核心，被 trainer/import 复用 |
 | `local_scores` | ✅ 完整 | `POST /v1/library/scores/refresh` | 只读成绩目录 |
 | `skin_workshop` | ✅ 完整 | `/v1/library/skins/*`、`/v1/skin_workshop/*` | OSK 导入、原子发布 |
@@ -53,7 +59,7 @@
 - `server/`：auth（恒定时间令牌）、guard（回环校验）、events（WebSocket 推送）、params/error/test_support；`/v1` 下方法级端点明细见 `docs/architecture.md` §5.1。
 - `opp-core-cli`：`serve` / `capabilities` / `feature-availability`，含 `core.token`、`core.port`、`core.lock` 生命周期。`feature-availability --client <stable|lazer> --feature <标识>` 初始化 `Core` 后复用 `environment::feature_availability`，输出与 HTTP 相同的 JSON 后退出。
 
-## 2. 本分支增量
+## 2. 早期迁移记录
 
 - `4e8b031`：进程检测三态化（`ProcessState`，Windows 按安装产物归属同名进程）；lazer 写操作在状态不明时拒绝。
 - `8d38811`：区分 lazer 安装根与数据根；`sources::launch_path` 统一解析并校验启动路径。
@@ -67,10 +73,11 @@
 
 ## 3. 验证状态
 
-- 此前增量（至 `ba3f6e6`）本机 Windows 已通过格式、Clippy、全特性和默认特性测试；本批新增模块已通过 Windows 本地工作区测试。每次提交的双平台结果见 [CI](https://github.com/L1rics06/opp-core/actions/workflows/ci.yml)。
-- 完成门禁以本分支 `codex/core-platform` 自身的双平台 CI（fmt/clippy/test）为准；main 的 CI 结果不代表本分支状态。
+- [核心 CI](https://github.com/L1rics06/opp-core/actions/runs/50738620375) 在 Windows 和 Ubuntu 22.04 通过格式检查、Clippy、全特性测试和无 `server` 特性的嵌入式测试。
+- 桌面分支在 Windows 本地通过 Rust 测试 300 项，另有 10 项忽略。前端测试 554 项通过。格式检查、Clippy、ESLint、前端和桌面调试构建均通过。
+- 旧版生成的合成 Stable 谱库在新版桌面、独立 HTTP 服务与回退后的旧版中返回一致的数据库身份、摘要和缺图结果。复现步骤见[升级和回退](desktop-library.md#怎样验证升级和回退)。
 
-## 4. 剩余业务依赖（仍在 OPP）
+## 4. HTTP 缺口与桌面保留能力
 
 1. `game_session` 的 HTTP 路由（服务与单测已就绪，属后续 R 阶段）。
 2. `community`（赛事/房间）的 HTTP 路由——服务层已就绪，等后续 R 阶段。
@@ -78,5 +85,3 @@
 4. 音乐播放仅迁入 `MusicQueue` 队列核心：音频解码、播放输出与系统集成按 AGENTS.md 留在宿主壳，core 无硬件播放代码。
 5. 后续迁移包括跨任务的下载队列、收藏分享码与归档导入，以及宿主侧契约测试。
 6. 明确不迁（留在 OPP 桌面壳）：窗口管理、托盘、全局热键、剪贴板、系统媒体集成、自更新（见 AGENTS.md "Stays Out of Core"）。
-
-> 源仓库（OPP）侧未逐一核对；剩余项以 OPP 代码实际引用为准，本文以 opp-core 库内可见状态为准。

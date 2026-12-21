@@ -38,6 +38,7 @@ cargo run -p opp-core-cli -- serve --listen 127.0.0.1:39611
 
 | 我想做的事 | 阅读入口 |
 | --- | --- |
+| 查看 OPP 桌面版如何恢复谱库、判断缺图和验证回退 | [桌面谱库接入](desktop-library.md) |
 | 把核心库嵌入 Rust 应用，了解宿主职责 | [宿主与平台](platform-architecture.md) |
 | 查清 Stable、lazer 和不同操作系统的限制 | [兼容矩阵](compatibility-matrix.md) |
 | 确认某个模块是否已开放 HTTP 访问 | [迁移进度](migration-progress.md) |

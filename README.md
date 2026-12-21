@@ -7,7 +7,7 @@ Headless core of the osu! toolkit OPP: a pure Rust library with an optional loca
 
 opp-core 是从 [OPP](https://github.com/osuplusplus/OPP) 抽取的 osu! 工具库。它能独立运行，提供 Rust 接口、命令行工具和可选的本机 HTTP 服务，不依赖 OPP 或 Tauri。项目由社区维护，与 osu! 官方无隶属关系。
 
-[阅读 Wiki](https://l1rics06.github.io/opp-core/) · [架构与接口](docs/architecture.md) · [Playground 实现目标](docs/playground.md)
+[阅读 Wiki](https://l1rics06.github.io/opp-core/) · [桌面谱库接入](docs/desktop-library.md) · [架构与接口](docs/architecture.md) · [Playground 实现目标](docs/playground.md)
 
 ## 为什么叫它「游乐场」
 

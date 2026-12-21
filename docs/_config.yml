@@ -13,6 +13,7 @@ navigation:
   - [index, 快速开始]
   - [architecture, 架构与接口]
   - [platform-architecture, 宿主与平台]
+  - [desktop-library, 桌面谱库接入]
   - [compatibility-matrix, 兼容矩阵]
   - [migration-progress, 迁移进度]
   - [playground, Playground 设想]

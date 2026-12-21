@@ -94,4 +94,6 @@ OnlineArtworkCache · beatmap_download 取消槽 · RomaiPoolsClient
 
 ## 8. 当前状态
 
-迁移进度与剩余依赖见 `docs/migration-progress.md`（随阶段更新）。分支 `codex/core-platform`（`6b3ed29` 起）已并入 R4 `1c62115`（工具路由）、M5 `12bc5b9`（tosu/OBS 及路由）与三态进程检测等增量；`6b3ed29` 之后并入本批六组 feature 模块（collections、danser、encoders、music_player、tournament_pools、online_beatmaps 全量业务）并注册进 `Core`，HTTP 路由未接。阶段完成以本分支自身的双平台 CI 全绿为准，main 的 CI 结果不代表本分支状态。
+[OPP 桌面接入分支](https://github.com/osuplusplus/OPP/commit/be285117577c79e20cd62585bcd9bdf679964581) 已复用核心的生命周期、本地数据库、分析索引、成绩与皮肤工坊。桌面宿主继续管理窗口、音频输出和生涯数据。启动顺序、状态对照与回退方法见[桌面谱库接入](desktop-library.md)。
+
+[迁移进度](migration-progress.md)分别记录 Rust 服务、HTTP 路由和桌面接入范围。核心的双平台 CI 与桌面宿主的验收分开记录。
