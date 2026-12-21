@@ -67,14 +67,15 @@ pub async fn get_obs_scenes(core: &crate::Core) -> CommandResult<Vec<String>> {
 /// 超时只记录日志不报错。
 pub fn start_managed_tosu(core: &std::sync::Arc<crate::Core>) -> CommandResult<()> {
     let settings = settings(core)?;
+    core.ensure_active()?;
     service::start(core.tosu.clone(), &settings)?;
     let runtime = core.tosu.clone();
     let base = settings.tosu_api_base_url;
-    let core = core.clone();
-    crate::runtime::spawn(async move {
+    let connection = core.clone();
+    core.spawn_background(async move {
         for _ in 0..30 {
             if api_reachable(&base).await {
-                match refresh_selected(&core).await {
+                match refresh_selected(&connection).await {
                     Ok(result) => service::log_system(&runtime, result.message),
                     Err(error) => service::log_system(
                         &runtime,

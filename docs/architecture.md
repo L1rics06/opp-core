@@ -26,21 +26,34 @@ server/           （cargo feature `server`）HTTP 接口与 WebSocket 事件
 - 薄封装放在调用方：Tauri 命令在宿主仓库（OPP），HTTP 处理函数在 `server/`。两者都只做"解析输入 → 调用服务函数 → 输出结果"，不写业务逻辑。
 - 供宿主与 `server/` 使用的类型和函数用 `pub`；模块内部实现保持私有。
 
-## 3. Core
+## 3. Core 与长期宿主
+
+桌面和 CLI 使用同一套生命周期。由宿主在首次调用之前安装 Tokio 句柄，所有命令、事件转发和可选 HTTP 服务共享一个 `Arc<Core>`。
 
 ```rust
-pub struct Core {
-    pub data_dir: std::path::PathBuf,
-    pub store: std::sync::Arc<infrastructure::storage::StateStore>,
-    // 各 feature 的服务字段随模块迁入逐步加入
-}
+use opp_core::{Core, CommandResult, runtime};
+use std::{path::Path, sync::Arc};
 
-impl Core {
-    pub fn new(data_dir: &std::path::Path) -> CommandResult<Self>;
+async fn run_host(data_dir: &Path, exit: impl Future<Output = ()>) -> CommandResult<()> {
+    runtime::install(tokio::runtime::Handle::current());
+    let core = Arc::new(Core::new(data_dir)?);
+    let started = core.start().await;
+    if started.is_ok() {
+        // 宿主在此开放命令入口。HTTP 使用 Server::with_token(Arc::clone(&core), token)。
+        exit.await;
+    }
+    core.request_shutdown();
+    // 在这里收回宿主启动的命令、音频和窗口任务，保持执行器可用。
+    let stopped = core.shutdown().await;
+    started.and(stopped)
 }
 ```
 
-`Core::new` 同步执行，由宿主在启动阶段调用。后续阶段会加入 `start()`（后台任务）与 `shutdown()`（按固定顺序释放资源）。
+- `Core::new` 同步装配服务，在读取可写状态前锁定数据目录。Core 与克隆出的设置、收藏和数据库服务共享锁，最后一个持有者释放时解锁。使用同一目录的另一个 Core 会得到 `DATA_DIR_LOCK_FAILED`，包括需要构造 Core 的一次性 CLI 命令。正在使用的目录通过现有宿主查询。不同目录也共享进程级事件总线，产品宿主应保持每进程一个实例。
+- `start().await` 等待首次监听注册尝试和索引恢复。并发、重复调用共享一次成功启动。桌面可在后台等待并显示加载状态。一次性查询不调用 start。仅构造 Server 不会代替宿主启动或关闭核心。
+- `ready` 表示本轮恢复已完成。逐端检查 `index_load_status`、`library_storage_status` 和来源有效性。未扫描、离线、扫描中或数据不完整时，不能把未命中解释为缺图。显式数据库配置、重试、重新定位统一调用 `features::local_database::{initialize, retry, locate}`，同步调用需交给阻塞线程。配置成功后协调快照迁移，迁移异常通过存储报告和日志诊断。
+- 先停止新命令并调用 `request_shutdown()` 通知取消，再等待宿主自己的调用结束。`shutdown().await` 也可以单独调用。它收回监控、实时连接与订阅，取消下载和渲染，清理托管的子进程，等待监听线程、扫描和正在提交的索引，最后关闭数据库。宿主负责日志及执行器的最终退出。超过 15 秒返回 `CORE_SHUTDOWN_TIMEOUT`，可再次等待同一关闭过程。关闭后不能重启同一个实例。
+- 不要单独创建第二份数据库或分析服务。旧桌面生涯服务可以克隆 `core.local_database`，音乐队列在启动完成后复用 `core.local_analysis`。所有克隆的服务句柄须在释放 Core 前收回。详细数据清单与恢复方法见[平台架构](platform-architecture.md)。
 
 ## 4. 运行设施
 
@@ -63,6 +76,7 @@ impl Core {
 | `retry_after_seconds` 有值 | 429 |
 | `code` 为 `NETWORK_ERROR` | 502 |
 | `code` 为 `IO_ERROR` 或 `INTERNAL_ERROR` | 500 |
+| 关闭过程中通过访问控制的新接口请求（`CORE_STOPPING`） | 503 |
 | 其他 | 400 |
 
 - `GET /healthz`：200，正文 `ok`（不带前缀）。
@@ -83,7 +97,7 @@ opp-core capabilities
 
 - 只允许监听回环地址，默认 `127.0.0.1:0`（端口由系统分配）。
 - 令牌保存在 `<数据目录>/core.token`（不存在时生成 64 个十六进制字符），实际端口写入 `<数据目录>/core.port`（Ctrl+C 优雅退出时删除；进程被强制结束时该文件会残留）。
-- 用 `<数据目录>/core.lock` 的文件锁保证同一数据目录同时只有一个进程；重复启动直接报错退出。
+- `Core::new` 持有 `<数据目录>/core.lock` 文件锁。CLI 在取得锁后清除上次异常退出遗留的端口，完成索引恢复后才发布 `core.port`。
 - 默认数据目录：Windows 为 `%APPDATA%\opp-core`，其他系统为 `$XDG_DATA_HOME/opp-core` 或 `~/.local/share/opp-core`。
 
 已实现的接口：

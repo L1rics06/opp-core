@@ -3,10 +3,13 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::Mutex,
     time::SystemTime,
 };
 
+use crate::infrastructure::{
+    lazy_mutex::LazyMutex,
+    storage::{atomic_write, read_config},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{CommandError, CommandResult};
@@ -53,6 +56,7 @@ impl LocalSourceAdapter for LazerAdapter {
 
 /// 用户手动覆盖路径，按客户端区分，持久化到 `sources.json`。
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 struct SourceOverrides {
     stable: Option<PathBuf>,
     lazer: Option<PathBuf>,
@@ -77,25 +81,27 @@ impl SourceOverrides {
 /// 覆盖路径的加载、修改与持久化入口。
 pub struct SourceResolver {
     path: PathBuf,
-    overrides: Mutex<SourceOverrides>,
+    overrides: LazyMutex<SourceOverrides>,
     stable: StableAdapter,
     lazer: LazerAdapter,
 }
 
 impl SourceResolver {
-    /// 从应用数据目录加载覆盖配置；`sources.json` 缺失或损坏时回退为无覆盖。
+    /// 首次解析时读配置。损坏时只阻止来源操作，原件修复后下次访问自动重试。
     pub fn load(directory: &Path) -> CommandResult<Self> {
         // 用户覆盖路径独立保存；自动发现逻辑始终可在覆盖被重置后重新生效。
         fs::create_dir_all(directory)?;
         let path = directory.join("sources.json");
-        let overrides = fs::read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
-
+        let config = path.clone();
         Ok(Self {
             path,
-            overrides: Mutex::new(overrides),
+            overrides: LazyMutex::new(move || {
+                read_config(
+                    &config,
+                    "LOCAL_SOURCE_CONFIG_INVALID",
+                    "谱库来源配置损坏，请先恢复 sources.json",
+                )
+            }),
             stable: StableAdapter,
             lazer: LazerAdapter,
         })
@@ -103,12 +109,8 @@ impl SourceResolver {
 
     /// 解析指定客户端的数据源：优先应用用户覆盖，其次平台自动探测。
     pub fn resolve(&self, client: LocalClient) -> CommandResult<ResolvedSource> {
-        let overrides = self
-            .overrides
-            .lock()
-            .map_err(|_| CommandError::new("LOCAL_SOURCE_STATE_ERROR", "本地资源路径状态已损坏"))?;
-        let configured = overrides.get(client);
-        Ok(self.adapter(client).resolve(configured))
+        let configured = self.overrides.lock()?.get(client).map(Path::to_owned);
+        Ok(self.adapter(client).resolve(configured.as_deref()))
     }
 
     /// 记录手动选择的目录：先探测校验，确认有效后才原子写入覆盖配置。
@@ -135,23 +137,21 @@ impl SourceResolver {
             ));
         }
 
-        let mut overrides = self
-            .overrides
-            .lock()
-            .map_err(|_| CommandError::new("LOCAL_SOURCE_STATE_ERROR", "本地资源路径状态已损坏"))?;
-        overrides.set(client, Some(canonical));
-        self.persist(&overrides)?;
+        let mut overrides = self.overrides.lock()?;
+        let mut next = overrides.clone();
+        next.set(client, Some(canonical));
+        self.persist(&next)?;
+        *overrides = next;
         Ok(resolved)
     }
 
     /// 清除覆盖配置并持久化，随后返回自动探测结果。
     pub fn reset(&self, client: LocalClient) -> CommandResult<ResolvedSource> {
-        let mut overrides = self
-            .overrides
-            .lock()
-            .map_err(|_| CommandError::new("LOCAL_SOURCE_STATE_ERROR", "本地资源路径状态已损坏"))?;
-        overrides.set(client, None);
-        self.persist(&overrides)?;
+        let mut overrides = self.overrides.lock()?;
+        let mut next = overrides.clone();
+        next.set(client, None);
+        self.persist(&next)?;
+        *overrides = next;
         drop(overrides);
         self.resolve(client)
     }
@@ -166,33 +166,7 @@ impl SourceResolver {
     fn persist(&self, overrides: &SourceOverrides) -> CommandResult<()> {
         // 使用临时文件替换覆盖配置，防止系统中断造成 JSON 截断。
         let bytes = serde_json::to_vec_pretty(overrides)?;
-        let temporary = self.path.with_extension("json.tmp");
-        fs::write(&temporary, bytes)?;
-        atomic_replace(&temporary, &self.path)?;
-        Ok(())
-    }
-}
-
-/// 用“备份旧文件 → 替换 → 失败回滚”的方式原子替换，避免中断留下截断的 JSON。
-fn atomic_replace(temporary: &Path, target: &Path) -> std::io::Result<()> {
-    if target.exists() {
-        let backup = target.with_extension("json.bak");
-        if backup.exists() {
-            fs::remove_file(&backup)?;
-        }
-        fs::rename(target, &backup)?;
-        match fs::rename(temporary, target) {
-            Ok(()) => {
-                let _ = fs::remove_file(backup);
-                Ok(())
-            }
-            Err(error) => {
-                let _ = fs::rename(backup, target);
-                Err(error)
-            }
-        }
-    } else {
-        fs::rename(temporary, target)
+        atomic_write(&self.path, &bytes)
     }
 }
 
@@ -202,7 +176,11 @@ fn atomic_replace(temporary: &Path, target: &Path) -> std::io::Result<()> {
 fn resolve_stable(configured_path: Option<&Path>) -> ResolvedSource {
     resolve_stable_with_candidates(
         configured_path,
-        crate::infrastructure::platform::stable_install_candidates(),
+        if configured_path.is_some() {
+            Vec::new()
+        } else {
+            crate::infrastructure::platform::stable_install_candidates()
+        },
     )
 }
 
@@ -577,6 +555,40 @@ fn display_path(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn corrupted_source_blocks_auto_detection_and_edit_until_repaired() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sources.json");
+        fs::write(&file, b"{").unwrap();
+        let resolver = SourceResolver::load(dir.path()).unwrap();
+        assert_eq!(
+            resolver.resolve(LocalClient::Stable).unwrap_err().code,
+            "LOCAL_SOURCE_CONFIG_INVALID"
+        );
+        assert!(resolver.reset(LocalClient::Stable).is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"{");
+        fs::remove_file(&file).unwrap();
+        let source = dir.path().join("stable");
+        fs::create_dir_all(source.join("Songs")).unwrap();
+        fs::write(
+            file.with_extension("json.bak"),
+            serde_json::json!({"stable":source}).to_string(),
+        )
+        .unwrap();
+        assert!(resolver.resolve(LocalClient::Stable).unwrap().status.valid);
+        assert!(file.is_file());
+        fs::create_dir(file.with_extension("json.tmp")).unwrap();
+        assert!(resolver.reset(LocalClient::Stable).is_err());
+        assert_eq!(
+            resolver
+                .resolve(LocalClient::Stable)
+                .unwrap()
+                .status
+                .configured_path,
+            Some(display_path(&source))
+        );
+    }
 
     /// lazer 安装目录布局变体，供测试构造不同标记组合。
     enum LazerLayout {

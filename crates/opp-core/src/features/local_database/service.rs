@@ -73,6 +73,7 @@ pub struct LocalDatabaseService {
     config_path: PathBuf,
     recommended: PathBuf,
     runtime: RwLock<Runtime>,
+    pub(crate) directory: crate::infrastructure::data_dir::DirectoryAccess,
 }
 
 impl LocalDatabaseService {
@@ -115,6 +116,7 @@ impl LocalDatabaseService {
         Self {
             config_path: app_data_dir.join("local-database.json"),
             recommended: app_data_dir.join("datasets"),
+            directory: Default::default(),
             runtime: RwLock::new(Runtime::default()),
         }
     }
@@ -129,6 +131,7 @@ impl LocalDatabaseService {
     /// 指向同一目录的重复调用幂等返回就绪，其余情况一律拒绝，防止覆盖既有库。
     pub fn initialize(&self, directory: &str) -> CommandResult<LocalDatabaseStatus> {
         let mut runtime = self.lock()?;
+        self.directory.ensure_writable()?;
         self.ensure_loaded(&mut runtime);
         // Existing configuration (including offline/corrupt databases) is never replaced here.
         if let Some(config) = &runtime.config {
@@ -166,6 +169,7 @@ impl LocalDatabaseService {
     /// 关闭连接并从磁盘重新加载配置与数据库，用于路径恢复、文件解锁后的重试。
     pub fn retry(&self) -> CommandResult<LocalDatabaseStatus> {
         let mut runtime = self.lock()?;
+        self.directory.ensure_writable()?;
         self.close(&mut runtime);
         runtime.loaded = false;
         self.ensure_loaded(&mut runtime);
@@ -175,6 +179,7 @@ impl LocalDatabaseService {
     /// 重新定位：到新目录按 UUID 找回“同一个”数据库并更新配置；数据库正常使用中禁止换位置。
     pub fn locate(&self, directory: &str) -> CommandResult<LocalDatabaseStatus> {
         let mut runtime = self.lock()?;
+        self.directory.ensure_writable()?;
         self.ensure_loaded(&mut runtime);
         if runtime.database.is_some() {
             return Err(CommandError::new(

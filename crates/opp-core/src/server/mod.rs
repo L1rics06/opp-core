@@ -217,7 +217,11 @@ impl Server {
             .route("/similarity/index", put(similarity::configure_index))
             .route("/similarity/query", post(similarity::query))
             .route("/similarity/recommend", post(similarity::recommend))
-            .route("/events", get(events::events_ws));
+            .route("/events", get(events::events_ws))
+            .route_layer(middleware::from_fn_with_state(
+                Arc::clone(&self.core),
+                guard::running,
+            ));
         if let Some(token) = &self.token {
             api = api.route_layer(middleware::from_fn_with_state(
                 Arc::clone(token),

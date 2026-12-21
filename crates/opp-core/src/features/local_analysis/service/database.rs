@@ -99,38 +99,13 @@ impl LocalAnalysisService {
         finish_span(span, result)
     }
 
-    /// 原子写入修订号：先写临时文件并 `sync_all` 落盘，旧文件转存为备份后
-    /// 替换；替换失败时回滚备份。
+    /// 新的修订号与快照使用相同的单次原子替换策略。
     fn record_revision(&self, client: LocalClient, revision: &str) -> CommandResult<()> {
         let path = self.cache_dir.join(format!("{client}-index-revision.json"));
-        let tmp = path.with_extension("json.tmp");
-        let backup = path.with_extension("json.bak");
         let span = global().map(|log| log.operation("local_analysis.storage", "write_revision"));
         finish_span(
             span,
-            (|| {
-                use std::io::Write;
-                let mut file = fs::File::create(&tmp)?;
-                file.write_all(&serde_json::to_vec(revision)?)?;
-                file.sync_all()?;
-                drop(file);
-                if path.exists() {
-                    if backup.exists() {
-                        fs::remove_file(&backup)?;
-                    }
-                    fs::rename(&path, &backup)?;
-                }
-                if let Err(error) = fs::rename(&tmp, &path) {
-                    if backup.exists() {
-                        let _ = fs::rename(&backup, &path);
-                    }
-                    return Err(error.into());
-                }
-                if backup.exists() {
-                    let _ = fs::remove_file(backup);
-                }
-                Ok(())
-            })(),
+            crate::infrastructure::storage::atomic_write(&path, &serde_json::to_vec(revision)?),
         )
     }
 

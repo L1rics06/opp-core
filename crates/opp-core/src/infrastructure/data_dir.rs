@@ -4,7 +4,10 @@ use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{
+    Arc, Mutex, OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
 
 fn held() -> &'static Mutex<HashSet<PathBuf>> {
     static HELD: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
@@ -23,7 +26,8 @@ fn in_use_error(data_dir: &Path) -> io::Error {
 
 /// 已加锁的数据目录；Drop 时解锁并从进程内登记中移除，不删除锁文件。
 #[derive(Debug)]
-pub struct DataDirLock {
+pub(crate) struct DataDirLock {
+    closing: AtomicBool,
     file: File,
     path: PathBuf,
 }
@@ -31,7 +35,7 @@ pub struct DataDirLock {
 impl DataDirLock {
     /// 对 `<data_dir>/core.lock` 加独占锁；目录已被本进程或其他进程持有时失败。
     pub fn acquire(data_dir: &Path) -> io::Result<Self> {
-        let path = data_dir.join("core.lock");
+        let path = data_dir.canonicalize()?.join("core.lock");
         let mut held = match held().lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
@@ -51,7 +55,41 @@ impl DataDirLock {
             Err(std::fs::TryLockError::Error(error)) => return Err(error),
         }
         held.insert(path.clone());
-        Ok(Self { file, path })
+        Ok(Self {
+            file,
+            path,
+            closing: AtomicBool::new(false),
+        })
+    }
+}
+
+/// Core 装配出的持久化服务共享文件锁。兼容单独构造服务的旧宿主和测试。
+#[derive(Clone, Default)]
+pub(crate) struct DirectoryAccess(Option<Arc<DataDirLock>>);
+
+impl DirectoryAccess {
+    pub(crate) fn acquire(path: &Path) -> crate::CommandResult<Self> {
+        let lock = DataDirLock::acquire(path)
+            .map_err(|e| crate::CommandError::from_error("DATA_DIR_LOCK_FAILED", e))?;
+        Ok(Self(Some(Arc::new(lock))))
+    }
+
+    pub(crate) fn close(&self) {
+        if let Some(lock) = &self.0 {
+            lock.closing.store(true, Ordering::Release);
+        }
+    }
+
+    /// 在各自的持久化锁内检查，避免等待写锁时错过退出信号。
+    pub(crate) fn ensure_writable(&self) -> crate::CommandResult<()> {
+        if self
+            .0
+            .as_ref()
+            .is_some_and(|lock| lock.closing.load(Ordering::Acquire))
+        {
+            return Err(crate::lifecycle::stopping());
+        }
+        Ok(())
     }
 }
 

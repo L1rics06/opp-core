@@ -50,6 +50,7 @@ pub async fn begin(core: std::sync::Arc<crate::Core>) -> CommandResult<PendingOA
             .oauth
             .lock()
             .map_err(|_| CommandError::new("STATE_ERROR", "OAuth 状态锁已损坏"))?;
+        core.ensure_active()?;
         if let Some(previous) = runtime.cancel.take() {
             let _ = previous.send(());
         }
@@ -60,7 +61,7 @@ pub async fn begin(core: std::sync::Arc<crate::Core>) -> CommandResult<PendingOA
     let core_for_task = core.clone();
     let session_state = csrf_state.clone();
     // 后台等待浏览器回调，结果通过 `oauth-result` 事件推送给前端。
-    crate::runtime::spawn(async move {
+    core.spawn_background(async move {
         let result = wait_for_callback(
             core_for_task.clone(),
             listener,

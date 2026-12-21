@@ -3,7 +3,7 @@
 //! Keeping the on-disk schema here makes cache compatibility explicit and keeps
 //! the service focused on orchestration rather than serialization details.
 //!
-//! 磁盘形态为 JSON（主文件 + `.bak` 备份 + `.tmp` 临时文件）；
+//! 磁盘形态为 JSON（同目录临时文件原子替换，兼容旧 .bak）；
 //! 标注 `#[serde(skip)]` 的派生索引不参与序列化，载入后统一重建。
 
 use std::{
@@ -387,35 +387,14 @@ pub fn load_index(
     })
 }
 
-/// Uses a replace-with-backup flow so an interrupted write keeps one valid cache.
-/// 写入流程：先落 `.tmp`，旧主文件转存为 `.bak` 后再原子替换；替换失败时
-/// 回滚备份，保证任一时刻至少存在一份可用缓存。
+/// 同步临时文件后一次替换，保留旧版备份读取兼容性。
 pub fn persist_index(
     cache_dir: &Path,
     client: LocalClient,
     index: &LocalIndex,
 ) -> CommandResult<()> {
-    let target = index_path(cache_dir, client);
-    let temporary = cache_dir.join(format!("{client}-index.json.tmp"));
-    let bytes = serde_json::to_vec(index)?;
-    fs::write(&temporary, bytes)?;
-    if target.exists() {
-        let backup = cache_dir.join(format!("{client}-index.json.bak"));
-        if backup.exists() {
-            fs::remove_file(&backup)?;
-        }
-        fs::rename(&target, &backup)?;
-        match fs::rename(&temporary, &target) {
-            Ok(()) => {
-                let _ = fs::remove_file(backup);
-            }
-            Err(error) => {
-                let _ = fs::rename(backup, target);
-                return Err(error.into());
-            }
-        }
-    } else {
-        fs::rename(temporary, target)?;
-    }
-    Ok(())
+    crate::infrastructure::storage::atomic_write(
+        &index_path(cache_dir, client),
+        &serde_json::to_vec(index)?,
+    )
 }

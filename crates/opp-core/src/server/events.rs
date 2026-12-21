@@ -2,9 +2,9 @@
 
 use std::sync::Arc;
 
-use axum::Extension;
 use axum::extract::ws::{Message as WsFrame, WebSocket, WebSocketUpgrade};
 use axum::response::Response;
+use axum::{Extension, extract::State};
 use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
 
@@ -24,9 +24,12 @@ struct EventFrame<'a> {
 /// 升级后的第一帧始终是 `{"auth":"ok"}`：配置了令牌时先做第一帧认证，未配置时直接发送。
 pub async fn events_ws(
     ws: WebSocketUpgrade,
+    State(core): State<Arc<crate::Core>>,
     Extension(token): Extension<Option<Arc<str>>>,
 ) -> Response {
-    ws.on_upgrade(move |socket| handle_upgrade(socket, token))
+    ws.on_upgrade(move |socket| async move {
+        core.spawn_background(handle_upgrade(socket, token));
+    })
 }
 
 async fn handle_upgrade(socket: WebSocket, token: Option<Arc<str>>) {
@@ -56,48 +59,28 @@ fn frame_text(envelope: &crate::events::EventEnvelope) -> String {
 
 async fn handle_socket(socket: WebSocket) {
     let (mut sink, mut incoming) = socket.split();
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<WsFrame>(256);
-    let writer = tokio::spawn(async move {
-        while let Some(frame) = rx.recv().await {
-            if sink.send(frame).await.is_err() {
-                break;
-            }
-        }
-    });
-    let forwarder_tx = tx.clone();
-    let forwarder = tokio::spawn(async move {
-        let mut events = crate::events::subscribe();
-        loop {
-            match events.recv().await {
-                Ok(envelope) => {
-                    if forwarder_tx
-                        .send(WsFrame::Text(frame_text(&envelope).into()))
-                        .await
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
+    // 一条连接只有一个可取消的任务，关闭 Core 时不会留下事件转发器。
+    let mut events = crate::events::subscribe();
+    loop {
+        let frame = tokio::select! {
+            frame = incoming.next() => match frame {
+                Some(Ok(WsFrame::Ping(payload))) => WsFrame::Pong(payload),
+                Some(Ok(WsFrame::Close(_))) | Some(Err(_)) | None => break,
+                _ => continue,
+            },
+            event = events.recv() => match event {
+                Ok(envelope) => WsFrame::Text(frame_text(&envelope).into()),
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
                     crate::log_warn!("server.events", "事件转发落后，已跳过 {skipped} 条事件");
+                    continue;
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             }
-        }
-    });
-    while let Some(frame) = incoming.next().await {
-        match frame {
-            Ok(WsFrame::Ping(payload)) => {
-                if tx.send(WsFrame::Pong(payload)).await.is_err() {
-                    break;
-                }
-            }
-            Ok(WsFrame::Close(_)) | Err(_) => break,
-            Ok(_) => {}
+        };
+        if sink.send(frame).await.is_err() {
+            break;
         }
     }
-    forwarder.abort();
-    writer.abort();
 }
 
 #[cfg(test)]
@@ -235,6 +218,42 @@ mod tests {
                 Err(_) => panic!("未收到事件帧 {name}"),
             }
         }
+    }
+
+    #[tokio::test]
+    async fn shutdown_disconnects_existing_subscribers_and_rejects_new_calls() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Arc::new(Core::new(dir.path()).unwrap());
+        let server = Server::with_token(Arc::clone(&core), Arc::from(TOKEN))
+            .bind("127.0.0.1:0".parse().unwrap())
+            .await
+            .unwrap();
+        let address = server.local_addr();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let handle = crate::runtime::spawn(server.serve(async move {
+            let _ = rx.await;
+        }));
+        let mut socket = connect(address).await;
+        socket
+            .send(ClientFrame::Text(
+                serde_json::json!({"auth":TOKEN}).to_string().into(),
+            ))
+            .await
+            .unwrap();
+        assert_auth_ok(&mut socket).await;
+        core.shutdown().await.unwrap();
+        recv_close_code(&mut socket).await;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = format!("http://{address}/v1/local_database");
+        assert_eq!(client.get(&url).send().await.unwrap().status(), 401);
+        let response = client.get(&url).bearer_auth(TOKEN).send().await.unwrap();
+        assert_eq!(response.status(), 503);
+        assert_eq!(
+            response.json::<serde_json::Value>().await.unwrap()["code"],
+            "CORE_STOPPING"
+        );
+        tx.send(()).unwrap();
+        handle.await.unwrap().unwrap();
     }
 
     #[tokio::test]

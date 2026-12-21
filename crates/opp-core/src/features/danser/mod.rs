@@ -947,6 +947,7 @@ pub fn enqueue_danser_renders(
             .queue
             .lock()
             .map_err(|_| command_error("DANSER_QUEUE_LOCKED", "Danser 队列不可用"))?;
+        core.ensure_active()?;
         let mut created = Vec::new();
         for path in paths {
             let replay_path = crate::features::game_session::media_path_for_ui(&path);
@@ -1004,6 +1005,7 @@ pub fn start_danser_render_queue(core: &Core) -> CommandResult<()> {
         .map(PathBuf::from)
         .ok_or_else(|| command_error("REPLAY_EXPORT_DIRECTORY_NOT_SET", "请先选择回放导出位置"))?;
     fs::create_dir_all(&export_directory)?;
+    core.ensure_active()?;
     start_worker(
         Arc::clone(&core.danser),
         executable,
@@ -1020,6 +1022,23 @@ pub fn get_danser_render_queue(core: &Core) -> CommandResult<Vec<DanserRenderJob
         .lock()
         .map(|jobs| jobs.iter().rev().take(100).cloned().collect())
         .map_err(|_| command_error("DANSER_QUEUE_LOCKED", "Danser 队列不可用"))
+}
+
+/// 退出时处理所有活动任务，不受页面只显示最近 100 条的限制。
+pub(crate) fn cancel_all(core: &Core) -> CommandResult<()> {
+    let ids = core
+        .danser
+        .jobs
+        .lock()
+        .map_err(|_| command_error("DANSER_QUEUE_LOCKED", "Danser 队列不可用"))?
+        .iter()
+        .filter(|job| matches!(job.status.as_str(), "queued" | "running"))
+        .map(|job| job.id.clone())
+        .collect::<Vec<_>>();
+    for id in ids {
+        cancel_danser_render(core, id)?;
+    }
+    Ok(())
 }
 
 /// 排队中的任务直接移出队列；渲染中的登记取消标记，由工作线程轮询后终止子进程。

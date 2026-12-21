@@ -10,6 +10,7 @@ pub mod runtime;
 pub mod tools;
 
 mod core;
+mod lifecycle;
 
 #[cfg(feature = "server")]
 pub mod server;

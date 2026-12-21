@@ -57,22 +57,25 @@ pub struct StateStore {
     value: Mutex<PersistedState>,
     /// 持久化脏检查与迁移标记。
     persist: Mutex<PersistedBytes>,
+    pub(crate) directory: crate::infrastructure::data_dir::DirectoryAccess,
 }
 
 impl StateStore {
+    pub(crate) fn wait_for_writes(&self) {
+        drop(self.persist.lock());
+    }
+
     /// 启动时只恢复必要状态；可再生缓存首次使用时共享加载并执行容量淘汰。
     ///
-    /// 状态文件损坏时回退到默认值，缓存文件损坏时只丢弃缓存，避免一个损坏的
-    /// 优化数据文件阻止应用启动。
+    /// 主状态损坏必须保留原件并报错，可重建的 cache.json 仍允许丢弃。
     pub fn load(app_data_dir: &Path) -> CommandResult<Self> {
         fs::create_dir_all(app_data_dir)?;
         let path = app_data_dir.join("state.json");
-        let value = if path.exists() {
-            let source = fs::read_to_string(&path)?;
-            serde_json::from_str(&source).unwrap_or_default()
-        } else {
-            PersistedState::default()
-        };
+        let value: PersistedState = read_config(
+            &path,
+            "STATE_CONFIG_INVALID",
+            "设置文件损坏，请先恢复 state.json",
+        )?;
         let cache_path = app_data_dir.join("cache.json");
 
         let legacy_inline_cache = !value.cache.is_empty() || !value.last_manual_refresh.is_empty();
@@ -80,6 +83,7 @@ impl StateStore {
             path,
             cache_path,
             value: Mutex::new(value),
+            directory: Default::default(),
             persist: Mutex::new(PersistedBytes {
                 legacy_inline_cache,
                 ..Default::default()
@@ -136,6 +140,7 @@ impl StateStore {
             .persist
             .lock()
             .map_err(|_| CommandError::new("STATE_ERROR", "持久化锁已损坏"))?;
+        self.directory.ensure_writable()?;
         let (result, bytes, previous) = {
             let mut state = self
                 .value
@@ -178,6 +183,7 @@ impl StateStore {
             .persist
             .lock()
             .map_err(|_| CommandError::new("STATE_ERROR", "缓存持久化锁已损坏"))?;
+        self.directory.ensure_writable()?;
         let (state_bytes, cache_bytes) = {
             let mut state = self
                 .value
@@ -186,24 +192,28 @@ impl StateStore {
             state.cache.insert(key.clone(), record);
             persisted.cache_sizes.insert(key, record_bytes);
             prune_sized_cache(&mut state, &mut persisted.cache_sizes);
-            if let Some((id, name)) = identity {
-                state.current_user_id = Some(id);
-                state.username = Some(name);
+            let mut next = if persisted.legacy_inline_cache {
+                state.clone()
+            } else {
+                durable_snapshot(&state)
+            };
+            if let Some((id, name)) = &identity {
+                next.current_user_id = Some(*id);
+                next.username = Some(name.clone());
             }
-            (
-                if persisted.legacy_inline_cache {
-                    serde_json::to_vec_pretty(&*state)?
-                } else {
-                    serde_json::to_vec_pretty(&durable_snapshot(&state))?
-                },
-                serialize_cache(&state)?,
-            )
+            (serde_json::to_vec_pretty(&next)?, serialize_cache(&state)?)
         };
-        // Preserve the existing metadata -> cache order. Legacy inline records
-        // remain in metadata until the sidecar has been successfully persisted.
         if persisted.state != state_bytes {
             atomic_write(&self.path, &state_bytes)?;
             persisted.state = state_bytes;
+        }
+        if let Some((id, name)) = identity {
+            let mut state = self
+                .value
+                .lock()
+                .map_err(|_| CommandError::new("STATE_ERROR", "状态锁已损坏"))?;
+            state.current_user_id = Some(id);
+            state.username = Some(name);
         }
         if persisted.cache != cache_bytes {
             atomic_write(&self.cache_path, &cache_bytes)?;
@@ -241,17 +251,19 @@ impl StateStore {
             .persist
             .lock()
             .map_err(|_| CommandError::new("STATE_ERROR", "本地状态持久化锁已损坏"))?;
-        let (result, state) = {
-            let mut state = self
-                .value
-                .lock()
-                .map_err(|_| CommandError::new("STATE_ERROR", "本地状态锁已损坏"))?;
-            let result = operation(&mut state);
-            prune_cache(&mut state);
-            (result, state.clone())
-        };
-        self.persist(&state, &mut persisted)?;
-        persisted.legacy_inline_cache = false;
+        self.directory.ensure_writable()?;
+        let mut next = self
+            .value
+            .lock()
+            .map_err(|_| CommandError::new("STATE_ERROR", "本地状态锁已损坏"))?
+            .clone();
+        let result = operation(&mut next);
+        prune_cache(&mut next);
+        self.persist(&next, &mut persisted)?;
+        *self
+            .value
+            .lock()
+            .map_err(|_| CommandError::new("STATE_ERROR", "本地状态锁已损坏"))? = next;
         Ok(result)
     }
 
@@ -264,15 +276,22 @@ impl StateStore {
             serde_json::to_vec_pretty(&durable)?
         };
         let cache_bytes = serialize_cache(state)?;
-        previous.cache_sizes = cache_sizes(state);
+        // 主状态是提交点。缓存可再生成，缓存落盘失败不能令内存与已提交的主状态分叉。
         if previous.state != state_bytes {
             atomic_write(&self.path, &state_bytes)?;
             previous.state = state_bytes;
         }
+        previous.cache_sizes = cache_sizes(state);
         if previous.cache != cache_bytes {
-            atomic_write(&self.cache_path, &cache_bytes)?;
-            previous.cache = cache_bytes;
+            match atomic_write(&self.cache_path, &cache_bytes) {
+                Ok(()) => previous.cache = cache_bytes,
+                Err(error) => {
+                    crate::log_warn!("storage", "缓存写入失败：{}", error);
+                    return Ok(());
+                }
+            }
         }
+        previous.legacy_inline_cache = false;
         Ok(())
     }
 }
@@ -374,31 +393,39 @@ fn prune_cache(state: &mut PersistedState) {
     }
 }
 
-/// 原子替换写入：先写临时文件，把旧文件改名为备份，再用临时文件顶替；
-/// 顶替失败时用备份恢复原文件，磁盘上始终保留一份完整内容。
-fn atomic_write(path: &Path, bytes: &[u8]) -> CommandResult<()> {
-    // 保留上一份完整文件直到新文件改名成功，避免崩溃留下半写入的 JSON。
-    let temporary = path.with_extension("json.tmp");
-    fs::write(&temporary, bytes)?;
+/// 只在首次配置时采用默认值。兼容旧版本先移走主文件、尚未替换即中断的情况。
+pub(crate) fn read_config<T: serde::de::DeserializeOwned + Default>(
+    path: &Path,
+    code: &str,
+    message: &str,
+) -> CommandResult<T> {
     let backup = path.with_extension("json.bak");
-    if path.exists() {
-        if backup.exists() {
-            fs::remove_file(&backup)?;
-        }
-        fs::rename(path, &backup)?;
+    let (bytes, restore) = match fs::read(path) {
+        Ok(bytes) => (bytes, false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => match fs::read(&backup) {
+            Ok(bytes) => (bytes, true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),
+            Err(error) => return Err(error.into()),
+        },
+        Err(error) => return Err(error.into()),
+    };
+    let value = serde_json::from_slice(&bytes).map_err(|_| CommandError::new(code, message))?;
+    if restore {
+        fs::rename(backup, path)?;
     }
-    match fs::rename(&temporary, path) {
-        Ok(()) => {
-            let _ = fs::remove_file(backup);
-            Ok(())
-        }
-        Err(error) => {
-            if backup.exists() {
-                let _ = fs::rename(backup, path);
-            }
-            Err(error.into())
-        }
-    }
+    Ok(value)
+}
+
+/// 同目录写入、同步、单次替换。失败时原文件始终可见。
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> CommandResult<()> {
+    use std::io::Write;
+    let temporary = path.with_extension("json.tmp");
+    let mut file = fs::File::create(&temporary)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(temporary, path)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -406,6 +433,55 @@ mod tests {
     use super::*;
     use crate::domain::CacheRecord;
     use serde_json::json;
+
+    #[test]
+    fn interrupted_state_replace_recovers_but_corruption_is_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let backup = path.with_extension("json.bak");
+        fs::write(&backup, br#"{"username":"saved"}"#).unwrap();
+        assert_eq!(
+            StateStore::load(dir.path())
+                .unwrap()
+                .snapshot()
+                .unwrap()
+                .username
+                .as_deref(),
+            Some("saved")
+        );
+        assert!(path.is_file());
+        fs::write(&path, b"{").unwrap();
+        fs::write(&backup, b"{}").unwrap();
+        assert!(
+            matches!(StateStore::load(dir.path()),Err(error) if error.code=="STATE_CONFIG_INVALID")
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"{");
+        assert_eq!(fs::read(&backup).unwrap(), b"{}");
+    }
+
+    #[test]
+    fn failed_state_commit_never_publishes_new_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = StateStore::load(dir.path()).unwrap();
+        store
+            .update(|state| state.current_user_id = Some(1))
+            .unwrap();
+        fs::create_dir(store.path.with_extension("json.tmp")).unwrap();
+        assert!(
+            store
+                .update(|state| state.current_user_id = Some(2))
+                .is_err()
+        );
+        assert_eq!(store.snapshot().unwrap().current_user_id, Some(1));
+        assert_eq!(
+            StateStore::load(dir.path())
+                .unwrap()
+                .snapshot()
+                .unwrap()
+                .current_user_id,
+            Some(1)
+        );
+    }
 
     // 设置写入不得触发缓存加载或改写 cache.json，且旧版内联数据须保留到迁移。
     #[test]

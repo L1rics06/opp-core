@@ -135,18 +135,16 @@ pub fn resolve_client_install(core: &Core, client: LocalClient) -> Option<(PathB
     }
     #[cfg(windows)]
     {
-        let source = core.local_analysis.source_status(client).ok();
+        let source = core.local_analysis.source_status(client).ok()?;
         if client == LocalClient::Stable {
-            let root = PathBuf::from(source?.install_root?);
+            let root = PathBuf::from(source.install_root?);
             let executable = launch_path(client, Some(&root))?;
             return Some((root, executable));
         }
 
         let mut roots = Vec::new();
-        if let Some(source) = source {
-            roots.extend(source.install_root.into_iter().map(PathBuf::from));
-            roots.extend(source.data_root.into_iter().map(PathBuf::from));
-        }
+        roots.extend(source.install_root.into_iter().map(PathBuf::from));
+        roots.extend(source.data_root.into_iter().map(PathBuf::from));
         roots.extend(crate::infrastructure::platform::lazer_install_candidates());
         let mut seen = HashSet::new();
         let mut first_match = |roots: Vec<PathBuf>| {

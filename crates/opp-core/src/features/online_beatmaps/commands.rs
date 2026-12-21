@@ -208,6 +208,7 @@ pub async fn download_online_beatmapsets(
             .beatmap_download
             .lock()
             .map_err(|_| CommandError::new("STATE_ERROR", "下载队列状态锁已损坏"))?;
+        core.ensure_active()?;
         if slot.is_some() {
             return Err(CommandError::new(
                 "DOWNLOAD_ALREADY_RUNNING",

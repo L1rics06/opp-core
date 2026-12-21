@@ -160,8 +160,8 @@ pub struct LocalAnalysisService {
     thumbnail_cache_limit_bytes: AtomicUsize,
     // 索引加载阶段 + 每客户端监听/扫描状态，供前端轮询展示。
     load_status: RwLock<LocalIndexLoadStatus>,
-    // 每客户端监听线程的停止标志；键存在即表示监听已启动。
-    watcher_stops: Mutex<BTreeMap<LocalClient, Arc<AtomicBool>>>,
+    watchers: Mutex<BTreeMap<LocalClient, WatchThread>>,
+    scans_idle: std::sync::Condvar,
     // 纯音乐模式：置位后监听线程暂停文件事件。
     music_only: AtomicBool,
     database: RwLock<Option<Arc<crate::features::local_database::LocalDatabaseService>>>,
@@ -172,6 +172,11 @@ pub struct LocalAnalysisService {
     storage_reports: RwLock<BTreeMap<LocalClient, super::models::LocalLibraryStorageStatus>>,
     // 读档时发现数据库快照不兼容或损坏、需强制重扫重建的客户端集合。
     repair_clients: Mutex<BTreeSet<LocalClient>>,
+}
+
+struct WatchThread {
+    wake: mpsc::SyncSender<()>,
+    handle: thread::JoinHandle<()>,
 }
 
 impl LocalAnalysisService {
@@ -200,7 +205,8 @@ impl LocalAnalysisService {
                     .map(|client| (client, LocalIndexClientStatus::default()))
                     .collect(),
             }),
-            watcher_stops: Mutex::new(BTreeMap::new()),
+            watchers: Mutex::new(BTreeMap::new()),
+            scans_idle: std::sync::Condvar::new(),
             music_only: AtomicBool::new(false),
             database: RwLock::new(None),
             persistence: Mutex::new(BTreeMap::new()),
@@ -295,31 +301,44 @@ impl LocalAnalysisService {
     ///
     /// 监听线程会自行跟随设置中的数据目录变化，因此用户切换安装位置后无需重启 OPP。
     pub fn start_watchers(self: &Arc<Self>) -> bool {
-        let Ok(mut stops) = self.watcher_stops.lock() else {
+        let Ok(mut watchers) = self.watchers.lock() else {
             return false;
         };
         if self.is_stopping() {
             return true;
         }
         let mut complete = true;
+        let mut registrations = Vec::new();
         for client in [LocalClient::Stable, LocalClient::Lazer] {
-            if stops.contains_key(&client) {
+            if watchers
+                .get(&client)
+                .is_some_and(|watcher| !watcher.handle.is_finished())
+            {
                 continue;
             }
-            let stop = Arc::new(AtomicBool::new(false));
+            let (registered, ready) = mpsc::channel();
+            let (wake, rx) = mpsc::sync_channel(1);
+            let tx = wake.clone();
             let service = Arc::clone(self);
-            let signal = stop.clone();
             match thread::Builder::new()
                 .name(format!("opp-local-watch-{client}"))
-                .spawn(move || service.watch_source(client, signal))
+                .spawn(move || service.watch_source(client, tx, rx, registered))
             {
-                Ok(_) => {
-                    stops.insert(client, stop);
+                Ok(handle) => {
+                    watchers.insert(client, WatchThread { wake, handle });
+                    registrations.push(ready);
                 }
                 Err(error) => {
                     complete = false;
                     self.watch_error(client, error);
                 }
+            }
+        }
+        drop(watchers);
+        // 恢复前先完成首次监听注册尝试，避免启动期间的变化落在空窗里。
+        for ready in registrations {
+            if ready.recv().is_err() {
+                complete = false;
             }
         }
         complete
@@ -382,16 +401,35 @@ impl LocalAnalysisService {
         self.stopping.load(AtomicOrdering::Acquire)
     }
 
-    pub fn shutdown(&self) {
+    pub(crate) fn request_stop(&self) {
         self.stopping.store(true, AtomicOrdering::Release);
-        for signals in [&self.watcher_stops, &self.scans] {
-            if let Ok(signals) = signals.lock() {
-                for signal in signals.values() {
-                    signal.store(true, AtomicOrdering::Release);
-                }
+        if let Ok(scans) = self.scans.lock() {
+            for signal in scans.values() {
+                signal.store(true, AtomicOrdering::Release);
             }
         }
-        // 新提交会被 stopping 拒绝，等待已开始的原子写入。
+        if let Ok(watchers) = self.watchers.lock() {
+            for watcher in watchers.values() {
+                let _ = watcher.wake.try_send(());
+            }
+        }
+    }
+
+    /// 同步收尾，由 Core 在阻塞线程中执行。不得在扫描回调内调用。
+    pub fn shutdown(&self) {
+        self.request_stop();
+        let watchers =
+            std::mem::take(&mut *self.watchers.lock().unwrap_or_else(|e| e.into_inner()));
+        for (_, watcher) in watchers {
+            if watcher.handle.join().is_err() {
+                crate::log_warn!("local_analysis", "监听线程异常退出");
+            }
+        }
+        let scans = self.scans.lock().unwrap_or_else(|e| e.into_inner());
+        drop(
+            self.scans_idle
+                .wait_while(scans, |active| !active.is_empty()),
+        );
         drop(self.persistence.lock());
     }
 
@@ -407,15 +445,24 @@ impl LocalAnalysisService {
     /// 单个客户端的监听主循环：数据目录变化时重建 watcher；文件事件
     /// 去抖后触发一次增量扫描；与手动扫描撞车（`SCAN_IN_PROGRESS`）时
     /// 等待对方结束后重试。
-    fn watch_source(self: Arc<Self>, client: LocalClient, stop: Arc<AtomicBool>) {
+    fn watch_source(
+        self: Arc<Self>,
+        client: LocalClient,
+        events_tx: mpsc::SyncSender<()>,
+        events_rx: mpsc::Receiver<()>,
+        registered: mpsc::Sender<()>,
+    ) {
+        let mut registered = Some(registered);
         let mut watched_roots = Vec::<PathBuf>::new();
         let mut watcher: Option<RecommendedWatcher> = None;
-        let (events_tx, events_rx) = mpsc::sync_channel::<()>(1);
-        while !stop.load(AtomicOrdering::Relaxed) {
+        while !self.is_stopping() {
             // 纯音乐模式下暂停监听，丢弃已注册的监听根。
             if self.music_only.load(AtomicOrdering::Relaxed) {
                 watcher = None;
                 watched_roots.clear();
+                if let Some(registration) = registered.take() {
+                    let _ = registration.send(());
+                }
                 thread::sleep(Duration::from_secs(1));
                 continue;
             }
@@ -460,16 +507,20 @@ impl LocalAnalysisService {
                 }
             }
 
+            if let Some(registered) = registered.take() {
+                let _ = registered.send(());
+            }
             match self.next_change(&events_rx, Duration::from_secs(2)) {
+                Ok(()) if self.is_stopping() => break,
                 Ok(()) => {
                     // 文件写入通常会产生多个事件，合并一秒内的事件以避免重复扫描。
                     let debounce = Instant::now();
                     while debounce.elapsed() < Duration::from_secs(1)
-                        && !stop.load(AtomicOrdering::Relaxed)
+                        && !self.is_stopping()
                         && events_rx.recv_timeout(Duration::from_millis(250)).is_ok()
                     {
                     }
-                    if stop.load(AtomicOrdering::Relaxed) {
+                    if self.is_stopping() {
                         break;
                     }
                     let now = Utc::now().to_rfc3339();
@@ -490,7 +541,7 @@ impl LocalAnalysisService {
                             Err(error) if error.code == "LOCAL_INDEX_CHANGED" => break,
                             Err(error) if error.code == "SCAN_IN_PROGRESS" => {
                                 // 手动扫描与文件事件同时发生时，等待当前扫描结束再补一次增量扫描。
-                                if stop.load(AtomicOrdering::Relaxed) {
+                                if self.is_stopping() {
                                     break;
                                 }
                                 thread::sleep(Duration::from_millis(500));
@@ -640,6 +691,9 @@ impl LocalAnalysisService {
             .persistence
             .lock()
             .map_err(|_| database::state_error())?;
+        if self.is_stopping() {
+            return Err(crate::lifecycle::stopping());
+        }
         let mut resolved = self.sources.set_override(client, selected_path)?;
         *epochs.entry(client).or_default() += 1;
         if let Some(index) = self.current_index(client)?
@@ -655,6 +709,9 @@ impl LocalAnalysisService {
             .persistence
             .lock()
             .map_err(|_| database::state_error())?;
+        if self.is_stopping() {
+            return Err(crate::lifecycle::stopping());
+        }
         let mut resolved = self.sources.reset(client)?;
         *epochs.entry(client).or_default() += 1;
         if let Some(index) = self.current_index(client)?
@@ -786,6 +843,7 @@ impl LocalAnalysisService {
         });
         if let Ok(mut scans) = self.scans.lock() {
             scans.remove(&client);
+            self.scans_idle.notify_all();
         }
         result
     }

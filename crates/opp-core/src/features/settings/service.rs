@@ -109,6 +109,7 @@ mod tests {
         let core = Core::new(dir.path()).expect("装配核心");
         let first = get(&core).await.expect("首次读取设置");
         assert!(first.beatmap_download_directory.is_some());
+        drop(core);
         let second = get(&Core::new(dir.path()).expect("重新装配核心"))
             .await
             .expect("再次读取设置");

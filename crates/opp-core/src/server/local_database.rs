@@ -8,7 +8,7 @@ use serde::Deserialize;
 
 use crate::Core;
 use crate::error::CommandResult;
-use crate::features::local_database::models::LocalDatabaseStatus;
+use crate::features::local_database::{self, models::LocalDatabaseStatus};
 use crate::infrastructure::logging::{finish_span, global};
 use crate::infrastructure::tasks;
 
@@ -52,7 +52,7 @@ pub async fn initialize(
 ) -> Result<Json<LocalDatabaseStatus>, ApiError> {
     Ok(Json(
         run_blocking("initialize_local_database", "initialize", move || {
-            core.local_database.initialize(&body.directory)
+            local_database::initialize(&core, &body.directory)
         })
         .await?,
     ))
@@ -62,7 +62,7 @@ pub async fn initialize(
 pub async fn retry(State(core): State<Arc<Core>>) -> Result<Json<LocalDatabaseStatus>, ApiError> {
     Ok(Json(
         run_blocking("retry_local_database", "retry", move || {
-            core.local_database.retry()
+            local_database::retry(&core)
         })
         .await?,
     ))
@@ -75,7 +75,7 @@ pub async fn locate(
 ) -> Result<Json<LocalDatabaseStatus>, ApiError> {
     Ok(Json(
         run_blocking("locate_local_database", "locate", move || {
-            core.local_database.locate(&body.directory)
+            local_database::locate(&core, &body.directory)
         })
         .await?,
     ))
@@ -92,8 +92,6 @@ mod tests {
     fn path_string(path: &Path) -> String {
         path.to_string_lossy().into_owned()
     }
-
-    // 不含缓存索引迁移：那一步属于 local_analysis，尚未迁入 opp-core。
 
     #[tokio::test]
     async fn fresh_status_is_unconfigured() {

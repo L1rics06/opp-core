@@ -10,7 +10,8 @@ use std::{
     sync::Mutex,
 };
 
-use crate::infrastructure::lazy_mutex::LazyMutex;
+mod recovery;
+use crate::infrastructure::{lazy_mutex::LazyMutex, storage::atomic_write};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -115,9 +116,14 @@ pub struct CollectionService {
     pub(super) value: LazyMutex<CollectionFile>,
     /// 持久化锁与已落盘字节缓存，所有写入在此串行执行。
     persist: Mutex<CollectionPersistedBytes>,
+    pub(crate) directory: crate::infrastructure::data_dir::DirectoryAccess,
 }
 
 impl CollectionService {
+    pub(crate) fn wait_for_writes(&self) {
+        drop(self.persist.lock());
+    }
+
     /// 以应用数据目录为根创建服务；文件内容在首次访问时才加载。
     pub fn new(app_data_dir: &Path) -> CommandResult<Self> {
         let root = app_data_dir.to_path_buf();
@@ -127,53 +133,53 @@ impl CollectionService {
             cache_path: root.join("collections-cache.json"),
             folders_path: root.join("collections-data"),
             value: LazyMutex::new(move || Self::load_file(&root)),
+            directory: Default::default(),
             persist: Mutex::new(CollectionPersistedBytes::default()),
         })
     }
 
-    /// 加载主文件、存在性缓存与全部文件夹分片；
-    /// 单个分片损坏时跳过，未迁移的旧布局以内嵌条目为准。
+    /// 先恢复未提交的事务。主索引是成员关系的唯一依据，不复活清理中断遗留的分片。
     fn load_file(app_data_dir: &Path) -> CommandResult<CollectionFile> {
-        // 收藏夹按文件夹拆分持久化，单个文件损坏不会使整个集合不可恢复。
-        fs::create_dir_all(app_data_dir)?;
+        let folders_path = app_data_dir.join("collections-data");
+        fs::create_dir_all(&folders_path)?;
         let path = app_data_dir.join("collections.json");
-        let collection_bytes = match fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        recovery::rollback(&path)?;
+        let mut value: CollectionFile = match fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| recovery::invalid())?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                for entry in fs::read_dir(&folders_path)? {
+                    if entry?.path().extension().is_some_and(|ext| ext == "json") {
+                        return Err(recovery::invalid());
+                    }
+                }
+                CollectionFile::default()
+            }
             Err(error) => return Err(error.into()),
         };
-        let mut value: CollectionFile = serde_json::from_slice(&collection_bytes)
-            .ok()
-            .unwrap_or_default();
         let cache_path = app_data_dir.join("collections-cache.json");
         let cache_bytes = fs::read(&cache_path).unwrap_or_default();
         if let Ok(cache) = serde_json::from_slice::<CollectionCacheFile>(&cache_bytes) {
             value.local_presence_cache = cache.local_presence_cache;
         }
-        let folders_path = app_data_dir.join("collections-data");
-        fs::create_dir_all(&folders_path)?;
-        let mut sharded_folders = HashMap::new();
-        for entry in fs::read_dir(&folders_path)?.filter_map(Result::ok) {
-            let path = entry.path();
-            if !path.is_file() || path.extension().and_then(|value| value.to_str()) != Some("json")
-            {
-                continue;
-            }
-            let bytes = fs::read(&path)?;
-            let Ok(folder) = serde_json::from_slice::<CollectionFolder>(&bytes) else {
-                continue;
-            };
-            sharded_folders.insert(folder.id.clone(), folder);
-        }
         if value.sharded {
+            let mut seen = HashSet::new();
             value.folders = value
                 .folder_order
                 .iter()
-                .filter_map(|id| sharded_folders.remove(id))
-                .collect();
-            let mut remaining = sharded_folders.into_values().collect::<Vec<_>>();
-            remaining.sort_by(|left, right| left.id.cmp(&right.id));
-            value.folders.extend(remaining);
+                .map(|id| {
+                    if !seen.insert(id) {
+                        return Err(recovery::invalid());
+                    }
+                    let path = folders_path.join(format!("{}.json", folder_storage_key(id)));
+                    let bytes = fs::read(path).map_err(|_| recovery::invalid())?;
+                    let folder: CollectionFolder =
+                        serde_json::from_slice(&bytes).map_err(|_| recovery::invalid())?;
+                    if &folder.id != id {
+                        return Err(recovery::invalid());
+                    }
+                    Ok(folder)
+                })
+                .collect::<CommandResult<Vec<_>>>()?;
         }
         prune_presence_cache(&mut value.local_presence_cache);
         Ok(value)
@@ -192,7 +198,9 @@ impl CollectionService {
             .persist
             .lock()
             .map_err(|_| CommandError::new("COLLECTION_STATE_ERROR", "收藏夹持久化状态不可用"))?;
+        self.directory.ensure_writable()?;
         let mut file = self.value.lock()?.clone();
+        recovery::rollback(&self.path)?;
         let result = action(&mut file)?;
         prune_presence_cache(&mut file.local_presence_cache);
         let cache = CollectionCacheFile {
@@ -227,42 +235,16 @@ impl CollectionService {
             let target = self
                 .folders_path
                 .join(format!("{}.json", folder_storage_key(&folder.id)));
-            let original = match fs::read(&target) {
-                Ok(bytes) => Some(bytes),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                Err(error) => return Err(error.into()),
-            };
-            staged.push((target, folder.id.clone(), bytes, original));
+            staged.push((target, folder.id.clone(), bytes));
         }
-        for (_, id, _, _) in &staged {
+        for (_, id, _) in &staged {
             file.revision += 1;
             file.revisions.insert(id.clone(), file.revision);
         }
 
-        // 提交阶段：先重写变化分片，再写主索引；期间任何失败都回滚已改写
-        // 的分片，字节缓存与内存镜像不动，下次更新按更新前状态重新计算。
-        let mut rewritten = Vec::new();
-        let commit = (|| -> CommandResult<()> {
-            for (index, (target, _, bytes, _)) in staged.iter().enumerate() {
-                let temporary = target.with_extension("json.tmp");
-                fs::write(&temporary, bytes)?;
-                atomic_replace(&temporary, target)?;
-                rewritten.push(index);
-            }
-            if persisted.collections != collection_bytes {
-                let temporary = self.path.with_extension("json.tmp");
-                fs::write(&temporary, &collection_bytes)?;
-                atomic_replace(&temporary, &self.path)?;
-            }
-            Ok(())
-        })();
-        if let Err(error) = commit {
-            for index in rewritten.iter().rev() {
-                let (target, _, _, original) = &staged[*index];
-                restore_shard(target, original.as_deref());
-            }
-            return Err(error);
-        }
+        let manifest =
+            (persisted.collections != collection_bytes).then_some(collection_bytes.as_slice());
+        recovery::commit(&self.path, &staged, manifest)?;
 
         // 主索引已提交：更新字节缓存后，尽力清理过时分片并写缓存文件；
         // 两者失败只留待下次更新重试，不影响本次已提交的数据。
@@ -271,7 +253,7 @@ impl CollectionService {
             .iter()
             .map(|folder| folder.id.clone())
             .collect::<HashSet<_>>();
-        for (_, id, bytes, _) in staged {
+        for (_, id, bytes) in staged {
             persisted.folders.insert(id, bytes);
         }
         persisted.collections = collection_bytes;
@@ -317,10 +299,12 @@ impl CollectionService {
             .persist
             .lock()
             .map_err(|_| CommandError::new("COLLECTION_STATE_ERROR", "收藏夹持久化状态不可用"))?;
+        self.directory.ensure_writable()?;
         if !persisted.initialized {
             drop(persisted);
             return self.update(|file| action(folder_mut(file, folder_id)?));
         }
+        recovery::rollback(&self.path)?;
         let mut folder = self.folder(folder_id)?;
         let result = action(&mut folder)?;
         let bytes = serde_json::to_vec(&folder)?;
@@ -328,9 +312,7 @@ impl CollectionService {
             let target = self
                 .folders_path
                 .join(format!("{}.json", folder_storage_key(folder_id)));
-            let temporary = target.with_extension("json.tmp");
-            fs::write(&temporary, &bytes)?;
-            atomic_replace(&temporary, &target)?;
+            atomic_write(&target, &bytes)?;
             let mut file = self.value.lock()?;
             *folder_mut(&mut file, folder_id)? = folder;
             file.revision += 1;
@@ -873,25 +855,11 @@ pub(super) fn atomic_replace(temporary: &Path, target: &Path) -> std::io::Result
     fs::rename(temporary, target)
 }
 
-/// 提交失败时把已改写的分片恢复为磁盘原内容；原内容不存在（新增分片）
-/// 则直接删除。处于错误路径，只能尽力而为，主错误照常返回。
-fn restore_shard(target: &Path, original: Option<&[u8]>) {
-    match original {
-        Some(bytes) => {
-            let temporary = target.with_extension("json.tmp");
-            let _ = fs::write(&temporary, bytes).and_then(|()| atomic_replace(&temporary, target));
-        }
-        None => {
-            let _ = fs::remove_file(target);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn sample_entry(title: &str) -> CollectionEntry {
+    pub(super) fn sample_entry(title: &str) -> CollectionEntry {
         CollectionEntry {
             id: Uuid::new_v4().to_string(),
             beatmap_id: Some(42),

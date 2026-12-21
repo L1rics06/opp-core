@@ -4,6 +4,7 @@
 // `async_fn_in_trait`，按原样保留实现，仅在模块声明处关闭该 lint。
 #[allow(async_fn_in_trait)]
 pub mod community_client;
+pub(crate) mod data_dir;
 pub mod http;
 // 可重建的本地 SQLite 索引：身份识别、连接配置与事务式结构迁移。
 pub mod local_database;

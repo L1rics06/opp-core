@@ -261,12 +261,8 @@ impl NotebookStore {
             action(&mut value)?;
             fs::create_dir_all(&self.root)?;
             let path = self.path(folder);
-            let temporary = path.with_extension("json.tmp");
-            let write = fs::write(&temporary, serde_json::to_vec(&value)?)
-                .map_err(CommandError::from)
-                .and_then(|()| {
-                    super::service::atomic_replace(&temporary, &path).map_err(CommandError::from)
-                });
+            let write =
+                crate::infrastructure::storage::atomic_write(&path, &serde_json::to_vec(&value)?);
             if let Some(log) = &span {
                 log.fs_op("atomic_write", &path, &write);
             }

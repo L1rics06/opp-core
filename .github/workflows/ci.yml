@@ -44,6 +44,8 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: set -o pipefail; ${{ env.TEST }} 2>&1 | tee test-output.txt
+      - name: Test embedded core without server
+        run: cargo test -p opp-core
       - name: Report failures as annotations
         if: failure() && runner.os == 'Linux'
         shell: bash

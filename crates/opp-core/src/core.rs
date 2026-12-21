@@ -40,16 +40,25 @@ pub struct Core {
     pub tosu: std::sync::Arc<crate::features::tosu::TosuRuntime>,
     /// OBS WebSocket 连接状态。
     pub obs: std::sync::Arc<crate::features::obs::ObsRuntime>,
+    pub(crate) lifecycle: crate::lifecycle::Lifecycle,
+    // 最后释放。仍持有 Core 的直接调用者可能继续访问数据，不能在 shutdown 中提前解锁。
+    pub(crate) directory: crate::infrastructure::data_dir::DirectoryAccess,
 }
 
 impl Core {
     /// 装配核心服务；同步执行，由宿主在启动阶段调用。
     pub fn new(data_dir: &std::path::Path) -> crate::error::CommandResult<Self> {
-        let store =
-            std::sync::Arc::new(crate::infrastructure::storage::StateStore::load(data_dir)?);
-        let local_database = std::sync::Arc::new(
-            crate::features::local_database::LocalDatabaseService::new(data_dir),
-        );
+        std::fs::create_dir_all(data_dir)?;
+        let directory = crate::infrastructure::data_dir::DirectoryAccess::acquire(data_dir)?;
+        let mut store = crate::infrastructure::storage::StateStore::load(data_dir)?;
+        store.directory = directory.clone();
+        let store = std::sync::Arc::new(store);
+        let mut local_database =
+            crate::features::local_database::LocalDatabaseService::new(data_dir);
+        local_database.directory = directory.clone();
+        let local_database = std::sync::Arc::new(local_database);
+        let mut collections = crate::features::collections::CollectionService::new(data_dir)?;
+        collections.directory = directory.clone();
         let local_analysis = std::sync::Arc::new(
             crate::features::local_analysis::LocalAnalysisService::new(data_dir)?,
         );
@@ -62,6 +71,8 @@ impl Core {
         local_analysis.set_thumbnail_cache_limit_mb(store.settings_snapshot()?.cache_limit_mb)?;
         Ok(Self {
             data_dir: data_dir.to_path_buf(),
+            lifecycle: Default::default(),
+            directory,
             store,
             local_database,
             translation: std::sync::Arc::new(
@@ -74,9 +85,7 @@ impl Core {
             oauth: std::sync::Mutex::new(crate::features::account::OAuthRuntime::default()),
             token_refresh: tokio::sync::Mutex::new(()),
             danser: std::sync::Arc::default(),
-            collections: std::sync::Arc::new(crate::features::collections::CollectionService::new(
-                data_dir,
-            )?),
+            collections: std::sync::Arc::new(collections),
             collection_task_cancel: std::sync::atomic::AtomicBool::new(false),
             online_artwork: crate::features::online_beatmaps::OnlineArtworkCache::new(data_dir)?,
             beatmap_download: std::sync::Mutex::new(None),

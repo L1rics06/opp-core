@@ -40,7 +40,8 @@ pub struct TosuRuntime {
     /// 最近一次实时快照，供覆盖层等只读消费方读取。
     live: Mutex<Option<TosuLiveSnapshot>>,
     /// 实时连接任务存活标志，防止重复拉起重连任务。
-    connecting: std::sync::atomic::AtomicBool,
+    live_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    closed: std::sync::atomic::AtomicBool,
     last_error: Mutex<Option<String>>,
     /// 实时连接期望的 API 基地址。设置变更后由 `ensure_live_connection` 更新，
     /// 断线重连时读取最新值，避免旧任务拿着过期地址无限重试。
@@ -54,7 +55,8 @@ impl Default for TosuRuntime {
             lyrics_process: Mutex::new(None),
             logs: Mutex::new(VecDeque::new()),
             live: Mutex::new(None),
-            connecting: std::sync::atomic::AtomicBool::new(false),
+            live_task: Mutex::default(),
+            closed: std::sync::atomic::AtomicBool::new(false),
             last_error: Mutex::new(None),
             live_base: Mutex::new(None),
         }
@@ -548,13 +550,23 @@ fn stop_owned_lyrics(runtime: &TosuRuntime) {
     }
 }
 
-/// OPP 退出时关闭 Linux 看门狗管道并终止托管的歌词代理。
+/// 释放本实例持有的子进程。外部启动的实例不在句柄槽中。
 pub fn cleanup_on_exit(runtime: &TosuRuntime) {
-    #[cfg(not(windows))]
     if let Ok(mut guard) = runtime.tosu_process.lock()
-        && let Some(child) = guard.as_mut()
+        && let Some(mut child) = guard.take()
     {
-        drop(child.stdin.take());
+        #[cfg(windows)]
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        #[cfg(not(windows))]
+        {
+            drop(child.stdin.take());
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
     }
     if let Ok(mut lyrics) = runtime.lyrics_process.lock()
         && let Some(mut child) = lyrics.take()
@@ -637,19 +649,12 @@ pub fn ensure_live_connection(runtime: Arc<TosuRuntime>, base: String) {
     if let Ok(mut live_base) = runtime.live_base.lock() {
         *live_base = Some(base);
     }
-    if runtime.connecting.swap(true, Ordering::SeqCst) {
+    let owner = Arc::clone(&runtime);
+    let mut task = owner.live_task.lock().unwrap_or_else(|e| e.into_inner());
+    if owner.closed.load(Ordering::Acquire) || task.as_ref().is_some_and(|t| !t.is_finished()) {
         return;
     }
-    crate::runtime::spawn(async move {
-        // 连接任务存续期间保持 connecting=true（防外部探测重复拉起任务）；
-        // 用 Drop guard 复位，任务 panic 时也能恢复可重连状态。
-        struct ConnectingGuard(Arc<TosuRuntime>);
-        impl Drop for ConnectingGuard {
-            fn drop(&mut self) {
-                self.0.connecting.store(false, Ordering::SeqCst);
-            }
-        }
-        let _guard = ConnectingGuard(runtime.clone());
+    *task = Some(crate::runtime::spawn(async move {
         // 断线自动重连：覆盖层等常驻消费者依赖持续数据流，tosu 重启后
         // 无需人工干预。指数退避封顶 30s，成功后复位。
         let mut backoff = std::time::Duration::from_secs(2);
@@ -753,7 +758,29 @@ pub fn ensure_live_connection(runtime: Arc<TosuRuntime>, base: String) {
             tokio::time::sleep(backoff).await;
             backoff = (backoff * 2).min(std::time::Duration::from_secs(30));
         }
-    });
+    }));
+}
+
+impl TosuRuntime {
+    pub(crate) fn abort_live(&self) -> Option<tokio::task::JoinHandle<()>> {
+        self.closed
+            .store(true, std::sync::atomic::Ordering::Release);
+        let task = self
+            .live_task
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(task) = &task {
+            task.abort();
+        }
+        task
+    }
+}
+
+pub(crate) async fn stop_live(runtime: &TosuRuntime) {
+    if let Some(task) = runtime.abort_live() {
+        let _ = task.await;
+    }
 }
 
 #[cfg(test)]

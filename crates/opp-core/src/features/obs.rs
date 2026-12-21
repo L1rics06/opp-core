@@ -313,8 +313,8 @@ pub fn start_obs_monitor(
     music_only: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) {
     // 监控器只在后台轮询连接状态；具体场景刷新仍由显式命令触发。
-    let core = core.clone();
-    crate::runtime::spawn(async move {
+    let weak = std::sync::Arc::downgrade(core);
+    core.spawn_background(async move {
         let mut previous = false;
         loop {
             // 仅音乐模式（music_only）下暂停进程轮询，避免无谓探测。
@@ -326,6 +326,7 @@ pub fn start_obs_monitor(
             let running = crate::runtime::spawn_blocking(process_running)
                 .await
                 .unwrap_or(false);
+            let Some(core) = weak.upgrade() else { break };
             if running != previous {
                 previous = running;
                 crate::emit(
@@ -351,6 +352,7 @@ pub fn start_obs_monitor(
                     current.running = false;
                 }
             }
+            drop(core);
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
     });

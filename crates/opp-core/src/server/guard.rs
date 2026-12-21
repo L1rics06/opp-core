@@ -55,6 +55,22 @@ pub async fn loopback_only(req: Request, next: Next) -> Response {
     next.run(req).await
 }
 
+/// 先执行回环与令牌校验，再阻止已关闭实例接受新请求。
+pub(super) async fn running(
+    axum::extract::State(core): axum::extract::State<std::sync::Arc<crate::Core>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    if core.local_analysis.is_stopping() {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "CORE_STOPPING",
+            "核心正在关闭或已关闭",
+        );
+    }
+    next.run(req).await
+}
+
 fn header_text(headers: &HeaderMap, name: &axum::http::HeaderName) -> Option<String> {
     headers
         .get(name)

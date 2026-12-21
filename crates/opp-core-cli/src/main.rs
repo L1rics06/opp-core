@@ -1,7 +1,6 @@
 //! opp-core 命令行入口：启动本地 HTTP API、打印平台能力或评估功能可用性。
 
 mod availability;
-mod lock;
 mod serve;
 mod token;
 

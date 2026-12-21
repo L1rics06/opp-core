@@ -283,6 +283,7 @@ pub fn set_executable(core: &crate::Core, path: &Path) -> CommandResult<OtdStatu
 
 /// 按当前设置启动托管实例；应用启动与接口共用。
 pub fn start_managed(core: &crate::Core) -> CommandResult<()> {
+    core.ensure_active()?;
     start(&core.otd, &settings(core)?)
 }
 
